@@ -37,7 +37,7 @@ export async function runPracticeTable(o: PracticeOptions) {
   log(`table ${tableId}: ${AGENTS.map((a, s) => `${a.name} (${who(s)})`).join(", ")}`);
 
   const chips = AGENTS.map(() => STARTING_CHIPS);
-  o.gateway.beginTable(tableId, chips);
+  o.gateway.beginTable(tableId, chips, hands);
   const started = Date.now();
   for (let n = 1; n <= hands; n++) {
     const t = Date.now();

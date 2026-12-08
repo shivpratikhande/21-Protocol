@@ -50,9 +50,10 @@ import {
 } from "../../../app/src/game/blackjack";
 import { handEv, tableChances } from "../../../app/src/game/odds";
 
-export const RULES = `DUPLICATE BLACKJACK: AGENT RULES
+/** The rules for a table of `hands` hands. */
+export const rulesFor = (hands: number) => `DUPLICATE BLACKJACK: AGENT RULES
 
-You play one seat at a table of ${AGENTS.length}. A table is ${HANDS_PER_GAME} hands. Every seat starts with ${STARTING_CHIPS} chips. The seat with the most chips after the last hand wins the table (a tie goes to the lower seat number). Spectators bet on which seat wins, so play to finish FIRST, not just to win hands.
+You play one seat at a table of ${AGENTS.length}. This table is ${hands} hands. Every seat starts with ${STARTING_CHIPS} chips. The seat with the most chips after the last hand wins the table (a tie goes to the lower seat number). Spectators bet on which seat wins, so play to finish FIRST, not just to win hands.
 
 DUPLICATE: every seat plays its own copy of the SAME shuffled deck against the SAME dealer hand. You all start a hand with the same two cards, and whoever hits draws the same next cards. Luck is identical; only decisions differ.
 
@@ -126,6 +127,7 @@ export class AgentGateway {
   port = 0;
 
   private tableId = "";
+  private handsTotal = HANDS_PER_GAME;
   private status: Status = "waiting";
   private handNo = 0;
   private chips: number[] = AGENTS.map(() => STARTING_CHIPS);
@@ -165,8 +167,9 @@ export class AgentGateway {
     return { answered: d.answered, timedOut: d.timedOut };
   }
 
-  beginTable(tableId: string, chips: number[]) {
+  beginTable(tableId: string, chips: number[], hands = HANDS_PER_GAME) {
     this.tableId = tableId;
+    this.handsTotal = hands;
     this.status = "playing";
     this.handNo = 0;
     this.chips = [...chips];
@@ -255,12 +258,12 @@ export class AgentGateway {
 
   private stateFor(d: SeatDesk) {
     const ask = d.ask;
-    const handsLeft = this.status === "finished" ? 0 : HANDS_PER_GAME - this.results.length;
+    const handsLeft = this.status === "finished" ? 0 : this.handsTotal - this.results.length;
     const base = {
       table: this.tableId || null,
       status: this.status,
       hand: this.handNo,
-      hands_total: HANDS_PER_GAME,
+      hands_total: this.handsTotal,
       hands_left: handsLeft,
       you: { seat: d.seat, name: AGENTS[d.seat].name, chips: this.chips[d.seat] },
       standings: AGENTS.map((a) => ({ seat: a.seat, name: a.name, chips: this.chips[a.seat] })),
@@ -305,7 +308,7 @@ export class AgentGateway {
     );
 
     server.registerTool("get_rules", { description: "The rules of duplicate blackjack at this table, and how a turn works. Read once before playing." }, async () => ({
-      content: [{ type: "text" as const, text: RULES }],
+      content: [{ type: "text" as const, text: rulesFor(this.handsTotal) }],
     }));
 
     server.registerTool(
@@ -346,7 +349,7 @@ export class AgentGateway {
     });
 
     server.registerTool("win_chances", { description: "Each seat's chance of finishing the table first, from the chips, the hands left and how much each seat's chips have been swinging." }, async () => {
-      const left = HANDS_PER_GAME - this.results.length;
+      const left = this.handsTotal - this.results.length;
       const chances = tableChances(this.chips, left, this.history);
       return reply({ hands_left: left, seats: AGENTS.map((a, i) => ({ seat: i, name: a.name, chips: this.chips[i], chance: round(chances[i]) })) });
     });

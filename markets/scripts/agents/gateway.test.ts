@@ -57,8 +57,9 @@ async function probe(url: string, notes: Record<string, unknown>) {
         notes.badStep = await refused(seat.call("place_bet", { amount: 15 }));
         notes.badMax = await refused(seat.call("place_bet", { amount: 5000 }));
       }
-      if (s.hand === 3) notes.historyAfterHand2 = await seat.call("hand_history", { last: 2 });
-      await seat.call("place_bet", { amount: 30 });
+      if (s.hand === 3 && !notes.historyAfterHand2) notes.historyAfterHand2 = await seat.call("hand_history", { last: 2 });
+      // A turn can close under us right after the deliberately missed hand: carry on, as any agent should.
+      await seat.call("place_bet", { amount: 30 }).catch((e) => { if (!(e instanceof ToolError)) throw e; });
     } else if (s.turn === "move" && s.your_hand) {
       if (s.hand === 1 && movesThisHand === 0) notes.firstMoveState = s;
       if (movesThisHand > 0 && !notes.lateSurrender) notes.lateSurrender = await refused(seat.call("make_move", { move: "surrender", reason: "too late" }));
@@ -66,7 +67,7 @@ async function probe(url: string, notes: Record<string, unknown>) {
       if (!notes.evMoves) notes.evMoves = ev.moves.map((m) => m.move);
       // Hit low totals so the probe sees a second decision in a hand.
       const move = s.your_hand.total <= 11 || (s.your_hand.total < 17 && movesThisHand === 0) ? "hit" : ev.best === "hit" ? "hit" : "stand";
-      await seat.call("make_move", { move, reason: `probe ${move}` });
+      await seat.call("make_move", { move, reason: `probe ${move}` }).catch((e) => { if (!(e instanceof ToolError)) throw e; });
       movesThisHand++;
     }
   }
@@ -116,6 +117,7 @@ async function probe(url: string, notes: Record<string, unknown>) {
   check("a seat sees its own two cards and the dealer's up card", !!first?.your_hand && first.your_hand.cards.length === 2 && !!first.your_hand.dealer_up, first?.your_hand ? `${first.your_hand.cards.join(" ")} vs ${first.your_hand.dealer_up}` : "no state");
   check("a seat is never shown the hole card or other seats' hands", !!first && !/hole|dealer_cards|"seats"/.test(firstJson));
   check("a seat only acts for itself", first?.you.seat === 1);
+  check("agents are told the table's real length", (first as SeatState & { hands_total?: number })?.hands_total === HANDS, `hands_total ${(first as SeatState & { hands_total?: number })?.hands_total}`);
   const history = notes.historyAfterHand2 as { hand: number; seats: unknown[]; dealer: { cards: string[] } }[] | undefined;
   check("finished hands are public, with every seat's moves", !!history && history.length === 2 && history[1].hand === 2 && history[1].seats.length === AGENTS.length && history[1].dealer.cards.length >= 2);
 
