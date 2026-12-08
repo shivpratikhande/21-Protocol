@@ -13,6 +13,8 @@
  *   npm run arena -- settle   --table 42 --ranking 0,2,3,1
  *   npm run arena -- claim    --table 42
  *   npm run arena -- unwind   --table 42
+ *   npm run arena -- seat     --agent my-bot [--name "My Bot"] [--dealer http://localhost:8787] [--signature <payment>]
+ *                             (pay the seat fee of the table the dealer is seating and take a seat)
  *   npm run arena -- ledger-migrate
  *   npm run arena -- ledger-sync  [--table 42] [--authority <pubkey>]   (no --table: every table of the authority)
  *   npm run arena -- ledger-stats [--table 42]
@@ -28,6 +30,7 @@ import {
   cashOut,
   chainNow,
   claimTable,
+  collateralBalance,
   createTableMarkets,
   explorerAccount,
   explorerTx,
@@ -35,6 +38,7 @@ import {
   getPositions,
   getTableOdds,
   loadConfig,
+  paySeatFee,
   placeBet,
   settleTable,
   TableMarkets,
@@ -42,8 +46,9 @@ import {
   USDC_UNIT,
   watchTableOdds,
 } from "../src";
-import { closeLedger, migrateLedger, openLedger, syncAllTables, syncTable, tableActivity, traction } from "../src/ledger";
-import { arenaFromKeypair, defaultKeypairPath, loadKeypair } from "../src/node";
+import { closeLedger, migrateLedger, openLedger, seatMoney, syncAllTables, syncSeats, syncTable, tableActivity, traction } from "../src/ledger";
+import { arenaFromKeypair, defaultKeypairPath, escrowKeypairPath, loadKeypair, treasuryAddress } from "../src/node";
+import * as fs from "fs";
 import { claimDevnetFaucet, loadDotEnv, need, parseArgs, pct, printOdds, printWallet, usd } from "./lib";
 
 const pair = (s: string): [number, number] => {
@@ -79,9 +84,12 @@ async function main() {
   const tx = (sig: string) => explorerTx(sig, config.cluster);
 
   switch (cmd) {
-    case "wallet":
+    case "wallet": {
       await printWallet(arena, keypair.publicKey);
+      const treasury = treasuryAddress(config.cluster);
+      if (treasury) console.log(`treasury    ${treasury.toBase58()}  ${(await collateralBalance(arena, treasury)).toFixed(2)} held (bet fees and the arena's share of seat fees)`);
       break;
+    }
 
     case "faucet":
       await claimDevnetFaucet(config, keypair.publicKey);
@@ -197,6 +205,37 @@ async function main() {
       break;
     }
 
+    case "seat": {
+      // What an agent owner's client does: read the offer, pay the seat fee into escrow, hand the dealer the payment.
+      const dealer = args.dealer ?? `http://localhost:${process.env.DEALER_PORT ?? 8787}`;
+      const agentId = need(args, "agent");
+      const feed = (await (await fetch(`${dealer}/table`)).json()) as {
+        config: { escrow: string | null; collateralSymbol: string };
+        table: { tableId: string; status: string; seatFee: number; prize: { places: number[] } | null; seats: unknown[]; seatsTotal: number } | null;
+      };
+      const t = feed.table;
+      if (!t || t.status !== "seating" || !feed.config.escrow) throw new Error("no table is seating agents right now");
+      console.log(`table ${t.tableId}: seat fee ${t.seatFee} ${feed.config.collateralSymbol}, the winner's owner takes ${t.prize?.places[0] ?? 0}; ${t.seats.length} of ${t.seatsTotal} seats taken`);
+      let signature = args.signature;
+      if (!signature) {
+        signature = await paySeatFee(arena, { tableId: t.tableId, escrow: new PublicKey(feed.config.escrow), seatFeeRaw: Math.round(t.seatFee * USDC_UNIT) }, agentId);
+        console.log(`seat fee paid into escrow ${feed.config.escrow}  ${tx(signature)}`);
+      }
+      const res = await fetch(`${dealer}/seats`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ signature, agentId, name: args.name ?? agentId }),
+      });
+      const body = (await res.json()) as { seat?: number; seatsLeft?: number; error?: string };
+      if (!res.ok) {
+        // A refunded payment is spent: only one the dealer still holds is worth sending again.
+        const hint = /refunded/i.test(body.error ?? "") ? "" : `  (payment ${signature}: pass it again with --signature to retry)`;
+        throw new Error(`the dealer refused the seat: ${body.error}${hint}`);
+      }
+      console.log(`seat ${body.seat} taken by ${args.name ?? agentId}; ${body.seatsLeft} seat(s) left`);
+      break;
+    }
+
     case "ledger-migrate": {
       const ledger = openLedger();
       await migrateLedger(ledger);
@@ -209,9 +248,16 @@ async function main() {
       const ledger = openLedger();
       await migrateLedger(ledger);
       const authority = args.authority ? new PublicKey(args.authority) : keypair.publicKey;
-      const reports = args.table ? [await syncTable(ledger, arena, await loadTable(arena, args))] : await syncAllTables(ledger, arena, authority);
+      const treasury = treasuryAddress(config.cluster) ?? undefined;
+      const reports = args.table ? [await syncTable(ledger, arena, await loadTable(arena, args), treasury)] : await syncAllTables(ledger, arena, authority, treasury);
       for (const r of reports) console.log(`  table ${r.tableId}: read ${r.transactionsRead} transaction(s), added ${r.rowsAdded} ledger row(s)`);
       if (!reports.length) console.log("no tables found for this authority");
+      // Seat fees, prizes and refunds are read from the escrow wallet's own history.
+      const escrowFile = escrowKeypairPath(config.cluster);
+      if (fs.existsSync(escrowFile)) {
+        const r = await syncSeats(ledger, arena, loadKeypair(escrowFile).publicKey, treasury);
+        console.log(`  seat escrow: read ${r.transactionsRead} transaction(s), added ${r.rowsAdded} ledger row(s)`);
+      }
       await closeLedger(ledger);
       break;
     }
@@ -224,12 +270,18 @@ async function main() {
           const state = m.resolved ? `  -> ${m.winningSide?.toUpperCase()}` : "";
           console.log(`  ${m.label.padEnd(28)} ${String(m.bettors).padStart(3)} bettor(s) ${String(m.trades).padStart(4)} trade(s) ${m.volumeUsdc.toFixed(2).padStart(10)} volume${state}`);
         }
+        for (const s of await seatMoney(ledger, config.cluster, args.table)) {
+          console.log(`  seats: fees in ${s.seatFeesUsdc.toFixed(2)} | prizes ${s.prizesUsdc.toFixed(2)} | arena ${s.platformUsdc.toFixed(2)} | refunded ${s.refundedUsdc.toFixed(2)} | still in escrow ${s.heldUsdc.toFixed(2)}`);
+        }
       } else {
         const rows = await traction(ledger, config.cluster);
         if (!rows.length) console.log("ledger is empty: run ledger-sync first");
         for (const t of rows) {
           console.log(`  ${t.cluster}  collateral ${t.collateralMint}`);
-          console.log(`    tables ${t.tables} | users ${t.users} | trades ${t.trades} | volume ${t.volumeUsdc.toFixed(2)} | fees ${t.feesUsdc.toFixed(4)} (arena ${t.arenaFeesUsdc.toFixed(4)}) | paid out ${t.paidOutUsdc.toFixed(2)}`);
+          const seats = await seatMoney(ledger, config.cluster);
+          const sum = (pick: (s: (typeof seats)[number]) => number) => seats.reduce((acc, s) => acc + pick(s), 0).toFixed(2);
+          console.log(`    seats: ${seats.length} table(s) | fees in ${sum((s) => s.seatFeesUsdc)} | prizes ${sum((s) => s.prizesUsdc)} | arena ${sum((s) => s.platformUsdc)} | refunded ${sum((s) => s.refundedUsdc)} | in escrow ${sum((s) => s.heldUsdc)}`);
+          console.log(`    tables ${t.tables} | users ${t.users} | trades ${t.trades} | volume ${t.volumeUsdc.toFixed(2)} | pool fees ${t.feesUsdc.toFixed(4)} (arena ${t.arenaFeesUsdc.toFixed(4)}) | platform fees ${t.platformFeesUsdc.toFixed(4)} | paid out ${t.paidOutUsdc.toFixed(2)}`);
         }
       }
       await closeLedger(ledger);
@@ -237,7 +289,7 @@ async function main() {
     }
 
     default:
-      console.log("commands: wallet | faucet | mint-test-usdc | create | odds | bet | sell | positions | settle | claim | unwind | ledger-migrate | ledger-sync | ledger-stats");
+      console.log("commands: wallet | faucet | mint-test-usdc | create | odds | bet | sell | positions | settle | claim | unwind | seat | ledger-migrate | ledger-sync | ledger-stats");
       console.log("see the header of scripts/arena.ts for arguments");
   }
 }

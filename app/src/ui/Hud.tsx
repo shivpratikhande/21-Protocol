@@ -32,7 +32,11 @@ const cents = (p: number) => `${(p * 100).toFixed(1)}¢`;
 const chipsText = (n: number) => Math.round(n).toLocaleString("en-US");
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const accent = (color: string) => ({ "--c": color }) as CSSProperties;
+/** Shrinks a name longer than `chars` characters, down to `least` of its full size (an agent's own name can be 20 long). */
+const fit = (name: string, chars: number, least: number) => ({ "--fit": Math.max(least, Math.min(1, chars / name.length)) }) as CSSProperties;
 const shortKey = (address: string) => `${address.slice(0, 4)}…${address.slice(-4)}`;
+/** 200 -> "2%", 150 -> "1.5%". */
+const bpsText = (bps: number) => `${Number((bps / 100).toFixed(2))}%`;
 
 /** The banner while a live table is not being played: nothing open yet, markets opening, or a failure. */
 function LiveBanner({ live, onOpen }: { live: LiveView; onOpen: () => void }) {
@@ -42,6 +46,21 @@ function LiveBanner({ live, onOpen }: { live: LiveView; onOpen: () => void }) {
         <b>Opening Table</b>
         <span>
           {live.message ?? "Creating the table's markets on Solana"}…<span className="banner-more"> Betting opens in about half a minute.</span>
+        </span>
+      </div>
+    );
+  }
+  if (live.status === "seating" && live.seating) {
+    const s = live.seating;
+    return (
+      <div className="banner">
+        <b>Seating Agents</b>
+        <span>
+          {s.taken} of {s.total} seats taken at {money(s.fee)} {live.symbol} a seat.
+          <span className="banner-more">
+            {" "}
+            The winner's owner takes {money(s.prize)} {live.symbol}. Fees go back if the table is not full in {clock(s.closesIn)}.
+          </span>
         </span>
       </div>
     );
@@ -99,6 +118,7 @@ interface HudProps {
 
 export function Hud({ state, selected, onSelect }: HudProps) {
   const { seats, odds, phase, handNo, tableNo, tableLabel, bettingOpen, closesIn, startsIn, wallet, caption, winner, payout, live } = state;
+  const { lockAfter, poolFeeBps, platformFeeBps } = state;
   const [stake, setStake] = useState("10");
   const [note, setNote] = useState<{ ok: boolean; text: string; link?: string } | null>(null);
 
@@ -126,12 +146,21 @@ export function Hud({ state, selected, onSelect }: HudProps) {
   const amount = Number(stake);
   const quote = Number.isFinite(amount) && amount > 0 ? arena.quote(selected, amount) : null;
   const tooMuch = amount > wallet + 1e-9;
-  const order = [...seats].sort((a, b) => b.chips - a.chips || a.seat - b.seat).map((s) => s.seat);
+  // Level on chips: the declared winner comes first, then the lower seat.
+  const order = [...seats]
+    .sort((a, b) => b.chips - a.chips || Number(b.seat === winner) - Number(a.seat === winner) || a.seat - b.seat)
+    .map((s) => s.seat);
   // The crown goes to whoever is strictly ahead; nobody wears it while the table is level.
   const leader = phase === "final" && winner !== null ? winner : seats[order[0]].chips > seats[order[1]].chips ? order[0] : null;
   const unit = live ? live.symbol : "USDC";
   /** A live table that is not taking bets yet: none open, markets opening, or still being read from the chain. */
   const waiting = live !== null && phase === "lobby" && !bettingOpen;
+  /** Bets are locked: the table plays on, but nobody can bet or cash out any more. */
+  const locked = !bettingOpen && !waiting && phase !== "final";
+  const lockedHands = HANDS_PER_GAME - lockAfter;
+  const handsLeft = HANDS_PER_GAME - handNo;
+  /** The moment of the lock, until the first locked hand is under way. */
+  const justLocked = locked && (handNo <= lockAfter || (handNo === lockAfter + 1 && phase === "deal"));
   const account = live?.account ?? null;
   const busy = live?.busy ?? null;
 
@@ -170,11 +199,21 @@ export function Hud({ state, selected, onSelect }: HudProps) {
           </span>
           <span className="pips" aria-hidden>
             {Array.from({ length: HANDS_PER_GAME }, (_, i) => (
-              <i key={i} className={i < handNo - 1 || phase === "final" ? "is-done" : i === handNo - 1 ? "is-now" : ""} />
+              <i
+                key={i}
+                className={`${i < handNo - 1 || phase === "final" ? "is-done" : i === handNo - 1 ? "is-now" : ""}${i === lockAfter ? " is-lock" : ""}`}
+                title={i === lockAfter ? `Bets lock before hand ${lockAfter + 1}` : undefined}
+              />
             ))}
           </span>
           <span className="phase">
-            {waiting && live?.status === "failed" ? "Table Stopped" : waiting && live?.status === "idle" ? "No Table" : PHASE_LABEL[phase]}
+            {waiting && live?.status === "failed"
+              ? "Table Stopped"
+              : waiting && live?.status === "idle"
+                ? "No Table"
+                : waiting && live?.status === "seating"
+                  ? "Seating Agents"
+                  : PHASE_LABEL[phase]}
           </span>
         </div>
       </header>
@@ -184,6 +223,17 @@ export function Hud({ state, selected, onSelect }: HudProps) {
           <b>Dealer Offline</b>
           <span>
             The table feed stopped answering. Retrying…<span className="banner-more"> Your bets are safe on Solana.</span>
+          </span>
+        </div>
+      ) : justLocked ? (
+        <div className="banner is-lock">
+          <b>Bets Locked</b>
+          <span>
+            No more betting or cashing out.
+            <span className="banner-more">
+              {" "}
+              {lockedHands === 1 ? "The final hand decides" : `The last ${lockedHands} hands decide`} the winner.
+            </span>
           </span>
         </div>
       ) : phase !== "lobby" ? null : live && live.status !== "live" ? (
@@ -227,7 +277,7 @@ export function Hud({ state, selected, onSelect }: HudProps) {
           </span>
           <div className="final-name">
             <Laurel />
-            <h2>{seats[winner].name}</h2>
+            <h2 style={fit(seats[winner].name, 6.5, 0.6)}>{seats[winner].name}</h2>
             <Laurel flip />
           </div>
           <span className="final-ribbon">Wins the Table</span>
@@ -242,6 +292,21 @@ export function Hud({ state, selected, onSelect }: HudProps) {
               </li>
             ))}
           </ol>
+          {live?.prize && !live.prize.refunded ? (
+            <p className="final-prize">
+              Seat prize{" "}
+              <b>
+                {money(live.prize.amount)} {unit}
+              </b>
+              {live.prize.owner ? ` ${live.prize.signature ? "paid to" : "goes to"} ${seats[winner].name}'s owner ${shortKey(live.prize.owner)}` : ""}
+              {live.prize.signature ? (
+                <a href={`https://solscan.io/tx/${live.prize.signature}${live.cluster === "devnet" ? "?cluster=devnet" : ""}`} target="_blank" rel="noreferrer" title="The prize transaction on Solscan">
+                  {" "}
+                  ↗
+                </a>
+              ) : null}
+            </p>
+          ) : null}
           {payout ? (
             <p className={payout.paid >= payout.staked ? "final-pay is-up" : "final-pay is-down"}>
               You staked {money(payout.staked)} · {live && live.claimed === null ? "won" : "paid"} {money(payout.paid)}
@@ -288,17 +353,37 @@ export function Hud({ state, selected, onSelect }: HudProps) {
           </span>
           <div className="head-row">
             <p>
-              {waiting
+              {waiting && live?.status === "seating"
+                ? "Betting opens when every seat is taken and the table's markets are live."
+                : waiting
                 ? "Betting opens when the table's markets are live on Solana."
                 : bettingOpen
-                  ? "Betting closes when the final hand is dealt."
+                  ? `Bets lock after hand ${lockAfter}. Until then you can bet or cash out.`
                   : phase === "final"
                     ? "Winning shares paid 1.00 each."
-                    : "Betting closed. Winning shares pay 1.00."}
+                    : "Bets are locked. Winning shares pay 1.00."}
             </p>
             <div className={bettingOpen ? "timer" : "timer is-closed"}>
-              {bettingOpen ? clock(closesIn) : waiting ? "—" : "Closed"}
-              <small>{bettingOpen ? "To Close" : waiting ? (live?.status === "idle" ? "No Table" : live?.status === "failed" ? "Stopped" : "Opening") : phase === "final" ? "Settled" : "Final Hand"}</small>
+              {bettingOpen ? clock(closesIn) : waiting ? "—" : locked ? "Locked" : "Closed"}
+              <small>
+                {bettingOpen
+                  ? "To Lock"
+                  : waiting
+                    ? live?.status === "idle"
+                      ? "No Table"
+                      : live?.status === "failed"
+                        ? "Stopped"
+                        : live?.status === "seating"
+                          ? "Seating"
+                          : "Opening"
+                    : phase === "final"
+                      ? "Settled"
+                      : handsLeft > 1
+                        ? `${handsLeft} Hands Left`
+                        : handsLeft === 1
+                          ? "1 Hand Left"
+                          : "Final Hand"}
+              </small>
             </div>
           </div>
         </div>
@@ -316,15 +401,19 @@ export function Hud({ state, selected, onSelect }: HudProps) {
                       {order.indexOf(s.seat) + 1}
                     </span>
                     <span className="row-id">
-                      <b>{s.name}</b>
+                      <b title={s.name} style={fit(s.name, 8, 0.72)}>{s.name}</b>
                       <small>{s.tagline}</small>
                     </span>
                     <Sparkline points={history.current.points[s.seat] ?? []} color={s.color} />
                     <span className="row-odds">
                       <b>{pct(o.prob)}</b>
-                      <small className={Math.abs(o.drift) < 0.0005 ? "" : up ? "is-up" : "is-down"}>
-                        {Math.abs(o.drift) < 0.0005 ? "—" : `${up ? "▲" : "▼"} ${(Math.abs(o.drift) * 100).toFixed(1)}`}
-                      </small>
+                      {locked ? (
+                        <small title="The odds when bets locked">at lock</small>
+                      ) : (
+                        <small className={Math.abs(o.drift) < 0.0005 ? "" : up ? "is-up" : "is-down"}>
+                          {Math.abs(o.drift) < 0.0005 ? "—" : `${up ? "▲" : "▼"} ${(Math.abs(o.drift) * 100).toFixed(1)}`}
+                        </small>
+                      )}
                     </span>
                   </span>
                   <span className="row-bar">
@@ -343,7 +432,15 @@ export function Hud({ state, selected, onSelect }: HudProps) {
                       <span className="pos-detail">
                         <b>{o.shares.toFixed(2)}</b> shares · {o.cost > 0 ? `paid ${money(o.cost)} · ` : ""}
                       </span>
-                      now <b className={o.value >= o.cost ? "is-up" : "is-down"}>{money(o.value)}</b>
+                      {locked ? (
+                        <>
+                          pays <b>{money(o.shares)}</b> if {s.name} wins
+                        </>
+                      ) : (
+                        <>
+                          now <b className={o.value >= o.cost ? "is-up" : "is-down"}>{money(o.value)}</b>
+                        </>
+                      )}
                     </span>
                     {bettingOpen ? (
                       <button type="button" disabled={busy !== null} onClick={() => cashOut(s.seat)}>
@@ -418,8 +515,8 @@ export function Hud({ state, selected, onSelect }: HudProps) {
                   <dd>{quote ? `${cents(quote.priceBefore)} → ${cents(quote.priceAfter)}` : "—"}</dd>
                 </div>
                 <div>
-                  <dt>Fee (2%)</dt>
-                  <dd>{quote ? money(quote.fee) : "—"}</dd>
+                  <dt>{platformFeeBps > 0 ? `Fees (pool ${bpsText(poolFeeBps)} + arena ${bpsText(platformFeeBps)})` : `Fee (${bpsText(poolFeeBps)})`}</dt>
+                  <dd>{quote ? money(quote.fee + quote.platformFee) : "—"}</dd>
                 </div>
                 <div className="quote-pay">
                   <dt>Pays If {sel.name} Wins</dt>
@@ -445,7 +542,9 @@ export function Hud({ state, selected, onSelect }: HudProps) {
                   ? "Betting opens as soon as a table's markets are live."
                   : live && phase === "lobby"
                     ? "Reading this table's markets from Solana…"
-                    : "Betting is closed for this table. Open bets settle when the final hand ends: each winning share pays 1.00."}
+                    : `Bets are locked: no more betting or cashing out at this table. ${
+                        lockedHands === 1 ? "The final hand decides" : `Hands ${lockAfter + 1} to ${HANDS_PER_GAME} decide`
+                      } the winner, and each winning share pays 1.00.`}
             </p>
           )}
           {note ? (

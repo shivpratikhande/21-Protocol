@@ -9,4 +9,5 @@ export * from "./ids";
 export * from "./tableMarkets";
 export * from "./pricing";
 export * from "./trade";
+export * from "./seats";
 export * from "./settle";

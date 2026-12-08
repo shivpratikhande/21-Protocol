@@ -25,6 +25,9 @@ import {
   getPositions,
   getTableOdds,
   loadConfig,
+  MAX_PLATFORM_FEE_BPS,
+  type PlatformFee,
+  platformFeeOf,
   quoteBuy,
   quoteSell,
   snapshotAt,
@@ -56,9 +59,14 @@ export interface LegView {
 }
 
 export interface LiveQuote {
+  /** What leaves the wallet, both fees included. */
   stake: number;
+  /** The pm-AMM's swap fee. */
   fee: number;
+  /** The arena's own fee, sent to the treasury with the bet. */
+  platformFee: number;
   shares: number;
+  /** All-in price per share. */
   avgPrice: number;
   priceBefore: number;
   priceAfter: number;
@@ -100,6 +108,10 @@ export class LiveMarkets {
   odds: TableOdds | null = null;
   /** Collateral paid out by this wallet's claim at the current table. */
   claimed: number | null = null;
+  /** The arena's fee on a bet, as the dealer announces it. Null when there is none. */
+  fee: PlatformFee | null = null;
+  /** The dealer asked for a fee this page will not pay: betting is refused. */
+  feeRefused = false;
 
   private connection: Connection | null = null;
   private reader: Arena | null = null;
@@ -118,6 +130,7 @@ export class LiveMarkets {
 
   /** Point at the cluster and collateral the dealer is running on. */
   bind(config: LiveConfig): void {
+    this.readFee(config);
     if (this.config?.rpcUrl === config.rpcUrl && this.config.collateralMint === config.collateralMint) {
       this.config = config;
       return;
@@ -127,6 +140,28 @@ export class LiveMarkets {
     this.connection = new Connection(config.rpcUrl, "confirmed");
     this.reader = arenaReadOnly(arenaConfig, this.connection);
     this.signer = null;
+  }
+
+  /**
+   * The fee comes from the dealer, and a bet pays it to whatever address the
+   * dealer names, so it is capped here and always shown on the slip before signing.
+   */
+  private readFee(config: LiveConfig): void {
+    const bps = config.platformFeeBps ?? 0;
+    if (!(bps > 0) || !config.treasury) {
+      this.fee = null;
+      this.feeRefused = false;
+      return;
+    }
+    if (this.fee?.bps === bps && this.fee.treasury.toBase58() === config.treasury) return;
+    try {
+      if (!Number.isInteger(bps) || bps > MAX_PLATFORM_FEE_BPS) throw new Error("fee above the cap");
+      this.fee = { bps, treasury: new PublicKey(config.treasury) };
+      this.feeRefused = false;
+    } catch {
+      this.fee = null;
+      this.feeRefused = true;
+    }
   }
 
   /** Cluster clock minus this machine's, in seconds: pool liquidity depends on the time left. */
@@ -304,13 +339,16 @@ export class LiveMarkets {
     if (!leg || !(stake > 0)) return null;
     const snap = snapshotAt(leg, this.now());
     if (!snap.open) return null;
-    const q = quoteBuy(snap, "yes", Math.round(stake * USDC_UNIT));
+    const total = Math.round(stake * USDC_UNIT);
+    const platformFee = this.fee ? platformFeeOf(total, this.fee.bps) : 0;
+    const q = quoteBuy(snap, "yes", total - platformFee);
     if (q.sharesOut <= 0) return null;
     return {
       stake,
       fee: q.fee / USDC_UNIT,
+      platformFee: platformFee / USDC_UNIT,
       shares: q.sharesOut / USDC_UNIT,
-      avgPrice: q.avgPrice,
+      avgPrice: total / q.sharesOut,
       priceBefore: q.priceBefore,
       priceAfter: q.priceAfter,
     };
@@ -337,13 +375,16 @@ export class LiveMarkets {
     const { signer, table, config } = this;
     if (!signer || !table || !config) return Promise.resolve({ ok: false, message: "Connect a wallet to bet" });
     if (stake > this.balance + 1e-9) return Promise.resolve({ ok: false, message: "Not enough balance" });
+    if (this.feeRefused) return Promise.resolve({ ok: false, message: "This table asks for a fee above the limit. No bet was sent." });
+    const fee = this.fee ?? undefined;
     return this.send(async () => {
-      const { signature, quote } = await betOnAgent(signer, table, seat, stake);
+      const { signature, quote } = await betOnAgent(signer, table, seat, stake, undefined, fee);
       this.costs[seat] = (this.costs[seat] ?? 0) + stake;
       this.saveCosts();
+      const shares = quote.sharesOut / USDC_UNIT;
       return {
         ok: true,
-        message: `${(quote.sharesOut / USDC_UNIT).toFixed(2)} shares of ${table.legs[seat].agent} at ${(quote.avgPrice * 100).toFixed(1)}¢`,
+        message: `${shares.toFixed(2)} shares of ${table.legs[seat].agent} at ${((stake / shares) * 100).toFixed(1)}¢`,
         link: explorerTx(signature, config.cluster),
       };
     });
