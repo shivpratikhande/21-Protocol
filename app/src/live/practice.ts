@@ -17,7 +17,8 @@ export interface PracticeFeed {
   chips: number[];
   winner: number | null;
   /** Who plays each seat: a connected agent, or the house strategy. */
-  seats: { seat: number; name: string; agent: boolean }[];
+  /** agent: an agent was playing the seat when the table began. connected: an agent is connected right now. */
+  seats: { seat: number; name: string; agent: boolean; connected: boolean }[];
 }
 
 export const DEFAULT_PRACTICE_URL = "http://127.0.0.1:8790";

@@ -19,6 +19,7 @@ export function Pins({ state, selected, onSelect }: PinsProps) {
     <div className="pins">
       {seats.map((s) => (
         <div key={s.seat} ref={pinRef(`plate-${s.seat}`)} className="pin plate-wrap" style={{ "--c": s.color } as CSSProperties}>
+          {s.player ? <div className={s.player.agent ? "seat-tag is-agent" : "seat-tag"}>{s.player.label}</div> : null}
           <button type="button" className={`plate${selected === s.seat ? " is-selected" : ""}${leader === s.seat ? " is-leader" : ""}`} onClick={() => onSelect(s.seat)}>
             {leader === s.seat ? <Crown className="plate-crown" /> : null}
             <span className="plate-name">{s.name}</span>

@@ -186,6 +186,19 @@ export function Hud({ state, selected, onSelect }: HudProps) {
             The table feed stopped answering. Retrying…<span className="banner-more"> Your bets are safe on Solana.</span>
           </span>
         </div>
+      ) : phase === "lobby" && state.practice ? (
+        <div className="banner">
+          <b>{state.practice.title}</b>
+          <span>
+            {state.practice.text}
+            {state.practice.command ? (
+              <>
+                {" "}
+                <code>{state.practice.command}</code>
+              </>
+            ) : null}
+          </span>
+        </div>
       ) : phase !== "lobby" ? null : live && live.status !== "live" ? (
         <LiveBanner live={live} onOpen={() => run(arena.openTable())} />
       ) : (

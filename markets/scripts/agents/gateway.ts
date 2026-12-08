@@ -305,7 +305,7 @@ export class AgentGateway {
       hands: this.results,
       chips: this.chips,
       winner: this.winner,
-      seats: AGENTS.map((a, i) => ({ seat: i, name: a.name, agent: this.agentSeats[i] })),
+      seats: AGENTS.map((a, i) => ({ seat: i, name: a.name, agent: this.agentSeats[i], connected: this.connected(i) })),
     };
   }
 

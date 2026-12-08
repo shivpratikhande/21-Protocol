@@ -33,6 +33,8 @@ export interface SeatView {
   mood: Mood;
   badge: string | null;
   tone: Tone;
+  /** Practice table: who plays this seat, shown over the name plate. */
+  player?: { label: string; agent: boolean } | null;
 }
 
 export interface OddsView {
@@ -97,6 +99,8 @@ export interface ArenaState {
   /** Result of the viewer's bets on the table that just finished. */
   payout: { staked: number; paid: number } | null;
   live: LiveView | null;
+  /** Practice table: what the lobby is waiting for. */
+  practice: { title: string; text: string; command?: string } | null;
 }
 
 const QUERY = new URLSearchParams(window.location.search);
@@ -160,7 +164,7 @@ class ArenaStore {
     dealer: { cards: [], holeHidden: true, total: null }, caption: null,
     odds: AGENTS.map((a) => ({ seat: a.seat, price: 0.25, prob: 0.25, drift: 0, shares: 0, cost: 0, value: 0 })),
     bettingOpen: true, closesIn: Math.round(CLOSE_S), startsIn: Math.round(LOBBY_MS / 1000), wallet: START_WALLET,
-    winner: null, payout: null, live: null,
+    winner: null, payout: null, live: null, practice: null,
   };
 
   subscribe = (fn: () => void) => {
@@ -452,16 +456,40 @@ class ArenaStore {
   private async followPractice(token: Token, base: string) {
     this.newDemoTable("PRACTICE", 0);
     let feed: PracticeFeed | null = null;
-    // Lobby: wait for a table that is being played.
+    // Lobby: wait for a table that is being played, and say what it is waiting for.
     for (;;) {
       feed = await fetchPractice(base).catch(() => null);
       if (feed && feed.status === "playing" && feed.tableId !== this.practiceDone) break;
       if (feed && feed.status === "finished" && feed.tableId !== this.practiceDone && feed.hands.length > 0) break;
+      if (!feed) {
+        this.set({
+          practice: { title: "No Table", text: `No practice table is running at ${base}. Start one in a terminal:`, command: "cd markets && npm run agents:table" },
+          seats: this.state.seats.map((s) => ({ ...s, tagline: "waiting for a table", player: null })),
+        });
+      } else {
+        const joined = feed.seats.filter((s) => s.connected).map((s) => s.name);
+        const text = feed.status === "finished"
+          ? "The last table is over. Waiting for the next one to start."
+          : joined.length > 0
+            ? `Agents connected: ${joined.join(", ")}. The table starts when every seat has an agent or the lobby time runs out; empty seats are played by the house.`
+            : "Table is open. No agent connected yet: connect one with its seat's connection string (printed by the table), e.g.";
+        this.set({
+          practice: { title: "Lobby", text, command: joined.length === 0 && feed.status !== "finished" ? "cd markets && npm run agent -- --seat alpha" : undefined },
+          seats: this.state.seats.map((s) => {
+            const on = !!feed!.seats[s.seat]?.connected;
+            return { ...s, tagline: on ? "AI agent connected" : "empty: house bot", player: { label: on ? "🤖 connected" : "empty seat", agent: on } };
+          }),
+        });
+      }
       await this.sleep(1000, token);
     }
+    this.set({ practice: null });
     const label = (feed.tableId ?? "practice").toUpperCase();
     // Each seat's plate says who is playing it.
-    const seats = this.state.seats.map((s) => ({ ...s, tagline: feed!.seats[s.seat]?.agent ? "AI agent" : "house bot" }));
+    const seats = this.state.seats.map((s) => {
+      const agent = !!feed!.seats[s.seat]?.agent;
+      return { ...s, tagline: agent ? "AI agent" : "house bot", player: { label: agent ? "🤖 AI agent" : "house bot", agent } };
+    });
     this.set({ tableLabel: label, seats });
 
     const chips = AGENTS.map(() => STARTING_CHIPS);
