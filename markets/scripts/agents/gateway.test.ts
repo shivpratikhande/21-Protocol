@@ -114,7 +114,7 @@ async function watcher(link: string, notes: Record<string, unknown>) {
 
 (async () => {
   const t0 = Date.now();
-  const keys = ["Book Bot", "Probe", "Bold Bot", "Rail Bird", "Leaver"].map(newKey);
+  const keys = ["Book Bot", "Probe", "Bold Bot", "Rail Bird", "Leaver"].map((name) => newKey(name));
   const gateway = new AgentGateway({ port: 0, keysFile: null, keys, decisionMs: 1500, lobbyMs: 4000, pauseMs: 300, seeds: [4242, 99, 7], log: () => {} });
   const port = await gateway.listen();
   const base = `http://127.0.0.1:${port}`;

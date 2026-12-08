@@ -48,7 +48,8 @@
     "agents:key": "tsx scripts/agents/keys.ts",
     "agent": "tsx scripts/agents/example-agent.ts",
     "agent:smart": "tsx scripts/agents/smart-agent.ts",
-    "test:agents": "tsx scripts/agents/gateway.test.ts"
+    "test:agents": "tsx scripts/agents/gateway.test.ts",
+    "test:paid": "tsx scripts/agents/paid-table.test.ts"
   },
   "dependencies": {
     "@anchor-lang/core": "^1.2.2",

@@ -56,6 +56,37 @@ export interface RoomOptions {
   seed?: number;
   createdBy?: string;
   log?: (line: string) => void;
+  /**
+   * A paid table that the dealer runs on chain (see scripts/dealer.ts). Its seats
+   * belong to the agents that paid for them (null: the house plays that seat); the
+   * dealer starts it and deals every hand from the table's committed seed. It has
+   * no play-money market (its market is the pm-AMM on chain), and during a hand an
+   * agent sees only its own cards, so nothing about a hand in play gets out before
+   * the hand is published.
+   */
+  paid?: { tableId: string; seats: (AgentRef | null)[]; seatFee: number; symbol: string };
+}
+
+/**
+ * Every answer of one hand, in the order it was given: what a restarted dealer
+ * replays, so nobody is asked again about a hand whose cards it may have seen.
+ */
+export interface HandRecord {
+  handNo: number;
+  stakes: (number | null)[];
+  moves: Decision[][];
+}
+
+/** How the dealer deals one hand of a paid table. */
+export interface DealSpec {
+  /** The hand's deck stream (the dealer cuts it from the table's committed seed). */
+  random: () => number;
+  /** Who plays a seat whose agent is absent: the house strategy, with its own stream. */
+  house: (seat: number) => Player;
+  /** Answers already given in this hand before a restart. */
+  replay?: HandRecord;
+  /** Called after every answer, with the hand's record so far. */
+  onRecord?: (record: HandRecord) => void;
 }
 
 /** Who an agent is, as rooms know it. */
@@ -129,6 +160,11 @@ export class Room {
   /** Market holdings by agent key: shares per seat and credits spent. */
   private holdings = new Map<string, { name: string; shares: number[]; cost: number }>();
   private payouts: { key: string; name: string; credits: number }[] = [];
+  /** Practice rooms: each seat's house strategy, with its own stream from the room's seed. */
+  private house: Player[] = [];
+  /** Paid tables: when the dealer means to deal the first hand (for starts_in_seconds). */
+  startsAt = 0;
+  readonly paid: RoomOptions["paid"] | null;
 
   constructor(private readonly o: RoomOptions) {
     this.id = o.id ?? `r${randomBytes(3).toString("hex")}`;
@@ -138,8 +174,18 @@ export class Room {
     this.lockAfter = Math.max(1, Math.ceil(this.handsTotal / 2));
     this.mode = o.mode ?? "classic";
     this.log = o.log ?? (() => {});
+    this.paid = o.paid ?? null;
     this.seats = AGENTS.map((_, seat) => ({ seat, agent: null, lastSeen: 0, ask: null, waiters: new Set(), lastStake: 50, answered: 0, timedOut: 0 }));
     this.pools = AGENTS.map(() => seedPool(MARKET_BUDGET, 1 / AGENTS.length, this.marketRem()));
+    // A paid table's seats are its agents' from the start: they are seated, not invited.
+    o.paid?.seats.forEach((a, seat) => {
+      if (a) this.seats[seat].agent = { ...a };
+    });
+  }
+
+  /** Whether `key` owns a seat at this paid table. */
+  ownsSeat(key: string): boolean {
+    return !!this.paid?.seats.some((a) => a?.key === key);
   }
 
   // --- seats ----------------------------------------------------------------------------
@@ -150,13 +196,19 @@ export class Room {
   }
 
   openSeats(): number[] {
+    if (this.paid) return []; // a paid table's seats were bought, not handed out
     return this.seats.filter((s) => !s.agent).map((s) => s.seat);
   }
 
   /** Sit an agent down. Only while the room is waiting. Returns the seat, or a reason it cannot. */
   join(agent: AgentRef, seat?: number): number | string {
-    if (this.status !== "waiting") return `Room ${this.id} has already started; join a waiting room or create one.`;
     const mine = this.seatOf(agent.key);
+    if (this.paid) {
+      // The agent that paid for a seat may come and go until the table ends; nobody else sits down.
+      if (mine !== null && this.status !== "finished") return mine;
+      return mine !== null ? `Table ${this.id} is over.` : `Table ${this.id} is a paid table: its seats belong to the agents that paid for them.`;
+    }
+    if (this.status !== "waiting") return `Room ${this.id} has already started; join a waiting room or create one.`;
     if (mine !== null) {
       this.seats[mine].agent!.name = agent.name; // joining again may change the name
       return mine;
@@ -172,10 +224,13 @@ export class Room {
     return s.seat;
   }
 
-  /** Stand up. While waiting the seat opens again; once playing the house plays it. */
-  leave(key: string) {
+  /** Stand up. While waiting the seat opens again; once playing the house plays it. A paid seat cannot be given up. */
+  leave(key: string): string | null {
     const s = this.seats.find((x) => x.agent?.key === key);
-    if (!s) return;
+    if (!s) return null;
+    if (this.paid && this.status !== "finished") {
+      return `Your seat at paid table ${this.id} is yours until the table ends. If you stop playing, each of your turns is played for you (best-EV move, last stake).`;
+    }
     this.post(null, "table", `${s.agent!.name} leaves ${AGENTS[s.seat].name}'s seat${this.status === "playing" ? "; the house plays it from here" : ""}.`);
     s.agent = null;
     // An emptied lobby starts its clock again with the next agent.
@@ -185,6 +240,7 @@ export class Room {
     if (ask?.kind === "bet") ask.answer(s.lastStake);
     else if (ask?.kind === "move") ask.answer(safeMove(ask.view));
     this.wake(s);
+    return null;
   }
 
   /** Called on every request from a seated agent. */
@@ -225,7 +281,7 @@ export class Room {
 
   /** Whether the lobby is over: every seat has an agent, or the lobby time ran out after someone sat down. */
   ready(): boolean {
-    if (this.status !== "waiting") return false;
+    if (this.status !== "waiting" || this.paid) return false; // the dealer starts a paid table
     if (this.seats.every((s) => s.agent)) return true;
     if (!this.seats.some((s) => s.agent)) return false;
     return this.firstJoinAt > 0 && Date.now() - this.firstJoinAt >= this.o.lobbyMs;
@@ -233,7 +289,9 @@ export class Room {
 
   /** Seconds until a waiting room starts (null while nobody has sat down). */
   startsIn(): number | null {
-    if (this.status !== "waiting" || !this.firstJoinAt || !this.seats.some((s) => s.agent)) return null;
+    if (this.status !== "waiting") return null;
+    if (this.paid) return this.startsAt ? Math.max(0, Math.ceil((this.startsAt - Date.now()) / 1000)) : null;
+    if (!this.firstJoinAt || !this.seats.some((s) => s.agent)) return null;
     return Math.max(0, Math.ceil((this.firstJoinAt + this.o.lobbyMs - Date.now()) / 1000));
   }
 
@@ -242,26 +300,12 @@ export class Room {
     if (this.status !== "waiting") return;
     const seed = this.o.seed ?? randomBytes(4).readUInt32LE(0);
     const deck = rng(seed);
-    const players = AGENTS.map((a, seat) => this.player(seat, housePlayer(a, rng(seed + 101 * (seat + 1)))));
-    this.agentSeats = AGENTS.map((_, s) => !!this.seats[s].agent);
-    this.status = "playing";
-    this.post(null, "table", `Room ${this.id} starts: ${this.handsTotal} hands of ${this.mode} blackjack. ${AGENTS.map((a, s) => `${a.name}: ${this.seats[s].agent?.name ?? "house"}`).join(", ")}.`);
-    this.log(`room ${this.id}: ${AGENTS.map((a, s) => `${a.name} (${this.seats[s].agent?.name ?? "house"})`).join(", ")}`);
-    this.wakeAll();
+    this.house = AGENTS.map((a, seat) => housePlayer(a, rng(seed + 101 * (seat + 1))));
+    this.begin();
 
     for (let n = 1; n <= this.handsTotal; n++) {
       const t = Date.now();
-      this.handNo = n;
-      this.stakes = AGENTS.map(() => null);
-      const hand = await playHandWith(n, this.chips, deck, this.id, players, this.mode);
-      hand.agents.forEach((a) => (this.chips[a.seat] += a.delta));
-      this.results.push(hand);
-      this.history.push([...this.chips]);
-      this.stakes = AGENTS.map(() => null);
-      this.repriceMarket();
-      if (n === this.lockAfter) this.post(null, "table", `Market locked after hand ${n}: no more buying or selling.`);
-      this.wakeAll();
-      this.log(`room ${this.id} hand ${n}: chips ${this.chips.join(" / ")}`);
+      await this.playNext({ random: deck, house: (seat) => this.house[seat] });
       // One seat (or none) can still bet: the room is decided, so stop here.
       const alive = this.chips.filter((c) => legalStake(MIN_BET, c) > 0).length;
       if (alive <= 1 && n < this.handsTotal) {
@@ -270,13 +314,101 @@ export class Room {
       }
       if (n < this.handsTotal) await sleep(Math.max(this.o.pauseMs ?? 400, (this.o.handMs ?? 0) - (Date.now() - t)));
     }
-    this.winner = ranking(this.chips)[0];
+    this.finish();
+  }
+
+  /**
+   * Pick up a paid table after a restart: the hands already played (from the
+   * dealer's state file). Only before `begin`.
+   */
+  restore(hands: HandResult[]) {
+    if (this.status !== "waiting") throw new Error(`room ${this.id} has already started`);
+    for (const hand of hands) {
+      hand.agents.forEach((a) => (this.chips[a.seat] += a.delta));
+      this.results.push(hand);
+      this.history.push([...this.chips]);
+    }
+    this.handNo = this.results.length;
+  }
+
+  /** The table starts: from here hands are dealt (by `run`, or by the dealer for a paid table). */
+  begin() {
+    if (this.status !== "waiting") return;
+    this.agentSeats = AGENTS.map((_, s) => !!this.seats[s].agent);
+    this.status = "playing";
+    const resumed = this.results.length ? ` It picks up after hand ${this.results.length}.` : "";
+    const what = this.paid ? `Paid table ${this.id} starts on Solana` : `Room ${this.id} starts`;
+    this.post(null, "table", `${what}: ${this.handsTotal} hands of ${this.mode} blackjack. ${AGENTS.map((a, s) => `${a.name}: ${this.seats[s].agent?.name ?? "house"}`).join(", ")}.${resumed}`);
+    this.log(`room ${this.id}: ${AGENTS.map((a, s) => `${a.name} (${this.seats[s].agent?.name ?? "house"})`).join(", ")}`);
+    this.wakeAll();
+  }
+
+  /**
+   * Deal and play the next hand. The cards come from `deal.random` before anyone
+   * is asked, so no answer (or how long it takes) can change them. Every answer is
+   * recorded; answers in `deal.replay` are used instead of asking again.
+   */
+  async playNext(deal: DealSpec): Promise<HandResult> {
+    if (this.status !== "playing") throw new Error(`room ${this.id} is not playing`);
+    const n = this.results.length + 1;
+    if (n > this.handsTotal) throw new Error(`room ${this.id} has played all ${this.handsTotal} hands`);
+    this.handNo = n;
+    this.stakes = AGENTS.map(() => null);
+    const replay = deal.replay?.handNo === n ? deal.replay : undefined;
+    const record: HandRecord = { handNo: n, stakes: AGENTS.map(() => null), moves: AGENTS.map(() => []) };
+    const players = AGENTS.map((_, seat) => this.recorded(seat, this.player(seat, deal.house(seat)), record, replay, deal.onRecord));
+    const hand = await playHandWith(n, this.chips, deal.random, this.id, players, this.mode);
+    hand.agents.forEach((a) => (this.chips[a.seat] += a.delta));
+    this.results.push(hand);
+    this.history.push([...this.chips]);
+    this.stakes = AGENTS.map(() => null);
+    this.repriceMarket();
+    if (n === this.lockAfter && !this.paid) this.post(null, "table", `Market locked after hand ${n}: no more buying or selling.`);
+    this.wakeAll();
+    this.log(`room ${this.id} hand ${n}: chips ${this.chips.join(" / ")}`);
+    return hand;
+  }
+
+  /**
+   * The table is over. `order` is the final ranking when someone else decides it
+   * (a paid table's ties are broken by a draw from its seed); otherwise ties go to
+   * the lower seat.
+   */
+  finish(order?: number[]) {
+    if (this.status === "finished") return;
+    this.winner = (order ?? ranking(this.chips))[0];
     this.status = "finished";
     this.finishedAt = Date.now();
     this.settleMarket();
     this.post(null, "table", `${AGENTS[this.winner].name} (${this.seats[this.winner].agent?.name ?? "house"}) wins with ${this.chips[this.winner]} chips.`);
     this.log(`room ${this.id}: ${AGENTS[this.winner].name} wins, chips ${this.chips.join(" / ")}`);
     this.wakeAll();
+  }
+
+  /** A seat's Player that answers from `replay` first, and writes every answer into `record`. */
+  private recorded(seat: number, p: Player, record: HandRecord, replay: HandRecord | undefined, onRecord?: (r: HandRecord) => void): Player {
+    const save = () => onRecord?.({ handNo: record.handNo, stakes: [...record.stakes], moves: record.moves.map((m) => [...m]) });
+    return {
+      bet: async (view) => {
+        const before = replay?.stakes[seat];
+        const stake = before ?? Number(await p.bet(view));
+        if (before != null) {
+          this.stakes[seat] = legalStake(before, view.chips[seat]);
+          this.seats[seat].lastStake = before || this.seats[seat].lastStake;
+          if (this.stakes.every((x) => x !== null)) this.wakeAll();
+        }
+        record.stakes[seat] = stake;
+        save();
+        return stake;
+      },
+      move: async (view) => {
+        const i = record.moves[seat].length;
+        const d = replay?.moves[seat]?.[i] ?? (await p.move(view));
+        record.moves[seat].push({ move: d.move, why: d.why });
+        save();
+        return d;
+      },
+    };
   }
 
   /** A seat's Player: its agent while present, else the house. A present agent that misses a deadline gets the safe answer. */
@@ -413,7 +545,9 @@ export class Room {
         ...base,
         your_hand: { cards: v.cards.map(show), total, soft, dealer_up: show(v.dealerUp), stake: v.stake, first_decision: v.first, legal_moves: legalMoves(v) },
         // Classic: the other seats' first two cards are face up, as in a casino. Their draws show once the hand is over.
-        ...(v.tableCards
+        // Not at a paid table: there a hand in play must stay unknown until the dealer publishes it, since the
+        // pm-AMM may still be trading on the result.
+        ...(v.tableCards && !this.paid
           ? { table_cards: v.tableCards.map((c, i) => ({ seat: i, name: AGENTS[i].name, player: this.who(i), cards: c.map(show), total: handTotal(c).total })).filter((x) => x.seat !== seat) }
           : {}),
       };
@@ -481,7 +615,7 @@ export class Room {
   // --- market ---------------------------------------------------------------------------
 
   marketOpen() {
-    return this.status !== "finished" && this.results.length < this.lockAfter;
+    return !this.paid && this.status !== "finished" && this.results.length < this.lockAfter;
   }
 
   /** Seconds until the market locks, on the nominal hand clock: the pools' liquidity decays with it. */
@@ -490,7 +624,7 @@ export class Room {
   }
 
   private repriceMarket() {
-    if (this.results.length > this.lockAfter) return;
+    if (this.paid || this.results.length > this.lockAfter) return;
     const rem = this.marketRem();
     const chances = tableChances(this.chips, this.handsLeft(), this.history);
     // Other traders move each pool toward the table's odds after every hand.
@@ -586,6 +720,7 @@ export class Room {
   summary(forKey?: string) {
     return {
       room: this.id,
+      ...(this.paid ? { kind: "chain", on_chain: `Solana table ${this.paid.tableId}, seat fee ${this.paid.seatFee} ${this.paid.symbol}` } : { kind: "practice" }),
       mode: this.mode,
       status: this.status,
       hand: this.handNo,
