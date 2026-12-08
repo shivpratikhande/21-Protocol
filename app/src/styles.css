@@ -1,0 +1,1847 @@
+/*
+ * Agent Arena: a late-night card room. Condensed display type in title case with
+ * gold highlights and thin rules; a serif for the gilded pieces; warm espresso,
+ * oxblood and brass throughout.
+ */
+:root {
+  --ink: #f4ecdc;
+  --muted: #bcad94;
+  --faint: #84745f;
+  --gold: #f2c14e;
+  --gold-pale: #f9e7a8;
+  --gold-deep: #b8892e;
+  --gold-dark: #6f4f12;
+  --line: rgba(242, 193, 78, 0.22);
+  --line-soft: rgba(242, 193, 78, 0.1);
+  --espresso: #130a07;
+  --good: #86d99b;
+  --bad: #ff6f61;
+  --foil: linear-gradient(180deg, #fff3c4 0%, #f7d87f 28%, #e3ad40 54%, #b07f24 78%, #efcb72 100%);
+  --display: Oswald, "Arial Narrow", "Helvetica Neue", sans-serif;
+  --royal: "Playfair Display", Georgia, "Times New Roman", serif;
+  --script: Yellowtail, "Brush Script MT", cursive;
+  --ui: Barlow, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --panel: 356px;
+  --sheet: 0px;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: #0a0503;
+  overflow: hidden;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.stage {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  color: var(--ink);
+  font-family: var(--ui);
+  font-size: 13px;
+  line-height: 1.35;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.scene {
+  position: absolute;
+  inset: 0;
+}
+
+/* Warm, darkened corners and a little film grain pull the eye to the table. */
+.vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 78% 74% at 40% 48%, transparent 46%, rgba(10, 3, 1, 0.62) 100%),
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 0.92  0 0 0 0 0.8  0 0 0 0.055 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+
+.hud {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* Shade behind the title so it reads over the brick. */
+.hud::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: min(620px, 70%);
+  height: 210px;
+  background: radial-gradient(ellipse 100% 100% at 0% 0%, rgba(8, 3, 2, 0.8), transparent 72%);
+}
+
+.foil {
+  background: var(--foil);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* ---------- gilded ornaments ---------- */
+
+.corner {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  pointer-events: none;
+}
+
+.corner-tl {
+  top: 7px;
+  left: 7px;
+}
+
+.corner-tr {
+  top: 7px;
+  right: 7px;
+  transform: scaleX(-1);
+}
+
+.corner-bl {
+  bottom: 7px;
+  left: 7px;
+  transform: scaleY(-1);
+}
+
+.corner-br {
+  bottom: 7px;
+  right: 7px;
+  transform: scale(-1);
+}
+
+.flourish {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.flourish::before,
+.flourish::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--gold-deep));
+}
+
+.flourish::after {
+  background: linear-gradient(270deg, transparent, var(--gold-deep));
+}
+
+.flourish i {
+  width: 6px;
+  height: 6px;
+  rotate: 45deg;
+  background: var(--gold);
+  box-shadow: 0 0 8px rgba(242, 193, 78, 0.7);
+}
+
+/* A coin for a ranking. The leader's is solid gold and wears the crown. */
+.medal {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid rgba(242, 193, 78, 0.5);
+  background: radial-gradient(circle at 35% 28%, #3b2716, #170d08 72%);
+  box-shadow: inset 0 0 0 2px #150c08, inset 0 0 0 3px rgba(242, 193, 78, 0.22);
+  font-family: var(--royal);
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--gold);
+  font-variant-numeric: lining-nums;
+}
+
+.medal.is-first {
+  border-color: #fbe9a6;
+  background: radial-gradient(circle at 35% 28%, #fff3c4, #f2c14e 46%, #a87a22 100%);
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.22), 0 0 14px rgba(242, 193, 78, 0.55);
+  color: #3a2506;
+}
+
+.medal-crown {
+  position: absolute;
+  top: -11px;
+  left: 50%;
+  width: 19px;
+  height: 14px;
+  translate: -50% 0;
+  rotate: -9deg;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.7));
+}
+
+/* ---------- labels pinned to things in the scene ---------- */
+
+.pins {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.pin {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.plate-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.plate {
+  position: relative;
+  pointer-events: auto;
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  padding: 2px 12px 4px;
+  border: 0;
+  border-radius: 3px;
+  background: linear-gradient(180deg, rgba(27, 16, 10, 0.92), rgba(10, 5, 3, 0.92));
+  box-shadow: inset 0 -2px 0 var(--c), 0 0 0 1px rgba(242, 193, 78, 0.24), 0 8px 20px -8px #000;
+  font-family: var(--display);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.25;
+  transition: box-shadow 0.2s, background 0.2s;
+}
+
+.plate-name {
+  color: var(--c);
+}
+
+.plate-chips {
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.plate.is-selected {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--c) 22%, #1b100a), rgba(10, 5, 3, 0.95));
+  box-shadow: inset 0 -2px 0 var(--c), 0 0 0 1px var(--gold), 0 0 24px -4px var(--c), 0 8px 20px -8px #000;
+}
+
+.plate-crown {
+  position: absolute;
+  top: -17px;
+  left: 50%;
+  width: 26px;
+  height: 19px;
+  translate: -50% 0;
+  filter: drop-shadow(0 0 7px rgba(242, 193, 78, 0.75)) drop-shadow(0 2px 2px rgba(0, 0, 0, 0.7));
+  animation: crown-drop 0.5s cubic-bezier(0.2, 1.5, 0.4, 1);
+}
+
+.badge {
+  padding: 1px 10px 2px;
+  border-radius: 2px;
+  background: var(--ink);
+  color: #1a110b;
+  font-family: var(--display);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  line-height: 1.3;
+  text-transform: uppercase;
+  box-shadow: 0 6px 16px -6px #000;
+  animation: pop 0.34s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+
+.badge.tone-good {
+  background: linear-gradient(180deg, #fff3c4, #f2c14e 55%, #c9952f);
+  color: #33210a;
+}
+
+.badge.tone-bad {
+  background: linear-gradient(180deg, #a81c2a, #6f0f1a);
+  color: #ffe3de;
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    scale: 0.6;
+  }
+}
+
+.total {
+  display: grid;
+  place-items: center;
+  min-width: 30px;
+  height: 26px;
+  padding: 0 8px 1px;
+  border-radius: 13px;
+  border: 1px solid rgba(242, 193, 78, 0.6);
+  background: radial-gradient(circle at 35% 25%, #2e1d11, #0e0705);
+  box-shadow: 0 6px 14px -6px #000;
+  font-family: var(--display);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.total.is-21 {
+  border-color: #fbe9a6;
+  background: linear-gradient(180deg, #fff3c4, #f2c14e 55%, #b8892e);
+  box-shadow: 0 0 18px rgba(242, 193, 78, 0.65);
+  color: #33210a;
+}
+
+.total.is-bust {
+  border-color: #ff8a7e;
+  background: linear-gradient(180deg, #a81c2a, #6f0f1a);
+  color: #ffe3de;
+}
+
+.dealer-tag {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 3px 13px 5px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, rgba(27, 16, 10, 0.92), rgba(10, 5, 3, 0.92));
+  box-shadow: 0 0 0 1px rgba(242, 193, 78, 0.3), 0 8px 20px -8px #000;
+}
+
+.dealer-tag span {
+  font-family: var(--display);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--gold);
+}
+
+.dealer-tag b {
+  font-family: var(--display);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.05;
+}
+
+/* ---------- title and table status, top left ---------- */
+
+.top {
+  position: absolute;
+  top: 12px;
+  left: 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.brand {
+  display: flex;
+  flex-direction: column;
+}
+
+.brand-mark {
+  display: none;
+  padding: 4px 10px 0 2px;
+  font-family: var(--script);
+  font-size: 46px;
+  line-height: 1;
+  color: #fff1ea;
+  text-shadow:
+    0 0 2px #fff,
+    0 0 9px #ff5a44,
+    0 0 22px #ff2a1a,
+    0 0 46px #d21a0e;
+  rotate: -3deg;
+  transform-origin: left center;
+}
+
+.brand-sub {
+  margin-top: 1px;
+  padding-left: 4px;
+  font-family: var(--display);
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--gold);
+  text-shadow: 0 1px 3px #000;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 6px 2px 0 4px;
+  border-top: 1px solid rgba(244, 236, 220, 0.3);
+  font-family: var(--display);
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+  text-shadow: 0 1px 3px #000;
+  white-space: nowrap;
+}
+
+.live {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #ff7d6f;
+}
+
+.live i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ff4a3a;
+  box-shadow: 0 0 9px #ff4a3a;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.handno b {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--gold);
+  font-variant-numeric: tabular-nums;
+}
+
+.pips {
+  display: flex;
+  gap: 3px;
+}
+
+.pips i {
+  width: 5px;
+  height: 5px;
+  rotate: 45deg;
+  background: rgba(244, 236, 220, 0.32);
+}
+
+.pips i.is-done {
+  background: var(--gold-deep);
+}
+
+.pips i.is-now {
+  background: var(--gold-pale);
+  box-shadow: 0 0 7px var(--gold);
+}
+
+.phase {
+  padding-bottom: 1px;
+  border-bottom: 1px solid var(--gold);
+  color: var(--gold-pale);
+}
+
+/* ---------- lobby banner and what the agents say, bottom centre ---------- */
+
+.banner,
+.caption {
+  position: absolute;
+  left: calc((100% - var(--panel)) / 2);
+  bottom: calc(var(--sheet) + 26px);
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(660px, calc(100% - var(--panel) - 40px));
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 22px 11px;
+  border-radius: 5px;
+  border: 1px solid rgba(242, 193, 78, 0.45);
+  background: linear-gradient(180deg, rgba(33, 20, 12, 0.94), rgba(16, 9, 6, 0.94));
+  box-shadow: inset 0 0 0 3px rgba(16, 9, 6, 0.9), inset 0 0 0 4px rgba(242, 193, 78, 0.18), 0 16px 40px -14px #000;
+  font-size: 14px;
+  color: var(--muted);
+  animation: rise 0.4s ease-out;
+}
+
+.banner b {
+  padding-right: 16px;
+  border-right: 1px solid var(--line);
+  font-family: var(--display);
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  line-height: 1.1;
+  color: var(--gold);
+  white-space: nowrap;
+}
+
+.caption {
+  display: flex;
+  align-items: baseline;
+  gap: 13px;
+  padding: 9px 22px 10px 16px;
+  border-radius: 4px;
+  background: rgba(12, 6, 4, 0.88);
+  box-shadow: inset 0 -2px 0 var(--c), 0 16px 40px -14px #000;
+  animation: rise 0.3s ease-out;
+}
+
+.caption-who {
+  font-family: var(--display);
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.1;
+  color: var(--c);
+}
+
+.caption p {
+  margin: 0;
+  font-size: 16px;
+  font-style: italic;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    translate: 0 10px;
+  }
+}
+
+/* ---------- the winner takes the table ---------- */
+
+.final {
+  position: absolute;
+  /* Over the felt, so the winner and their crown stay in view above it. */
+  top: calc((100% - var(--sheet)) * 0.68);
+  left: calc((100% - var(--panel)) / 2);
+  transform: translate(-50%, -50%);
+  width: min(440px, calc(100% - var(--panel) - 40px));
+  padding: 38px 30px 18px;
+  border-radius: 8px;
+  border: 1px solid var(--gold-deep);
+  background:
+    radial-gradient(90% 46% at 50% 0%, rgba(242, 193, 78, 0.22), transparent 72%),
+    linear-gradient(180deg, #26170e, #130a07 62%);
+  box-shadow:
+    inset 0 0 0 4px #150c08,
+    inset 0 0 0 5px rgba(242, 193, 78, 0.45),
+    0 0 90px -18px rgba(242, 193, 78, 0.6),
+    0 30px 70px -20px #000;
+  text-align: center;
+  animation: rise 0.5s ease-out;
+}
+
+/* Slow-turning rays behind the crown. */
+.final-rays {
+  position: absolute;
+  z-index: -1;
+  top: 6px;
+  left: 50%;
+  width: 620px;
+  height: 620px;
+  translate: -50% -50%;
+  border-radius: 50%;
+  background: repeating-conic-gradient(from 0deg, rgba(249, 231, 168, 0.2) 0 6deg, transparent 6deg 18deg);
+  -webkit-mask-image: radial-gradient(circle, #000 4%, transparent 60%);
+  mask-image: radial-gradient(circle, #000 4%, transparent 60%);
+  pointer-events: none;
+  animation: turn 50s linear infinite;
+}
+
+@keyframes turn {
+  to {
+    rotate: 360deg;
+  }
+}
+
+.final-flecks {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  pointer-events: none;
+}
+
+.final-flecks i {
+  position: absolute;
+  top: -12px;
+  background: var(--foil);
+  opacity: 0;
+  animation: fleck 2.9s linear infinite;
+}
+
+@keyframes fleck {
+  0% {
+    transform: translateY(0) rotate(45deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translateY(340px) rotate(360deg);
+    opacity: 0;
+  }
+}
+
+.final-crown {
+  position: absolute;
+  top: -38px;
+  left: 50%;
+  width: 92px;
+  height: 66px;
+  translate: -50% 0;
+  filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.65)) drop-shadow(0 0 20px rgba(242, 193, 78, 0.65));
+  animation: crown-drop 0.75s cubic-bezier(0.2, 1.5, 0.4, 1) 0.2s both;
+}
+
+@keyframes crown-drop {
+  from {
+    opacity: 0;
+    translate: -50% -46px;
+    rotate: -14deg;
+  }
+}
+
+.final-kicker {
+  display: block;
+  font-family: var(--display);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--gold);
+}
+
+.final-name {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 2px 0 0;
+}
+
+.laurel {
+  flex: none;
+  width: 34px;
+  height: 64px;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.6));
+}
+
+.laurel.is-flipped {
+  transform: scaleX(-1);
+}
+
+.final h2 {
+  margin: 0;
+  padding: 0 2px 6px;
+  font-family: var(--royal);
+  font-size: 58px;
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: 0.01em;
+  background: linear-gradient(100deg, #e3ad40 0%, #f7d87f 22%, #fffbe6 36%, #f2c14e 50%, #b07f24 72%, #f7d87f 100%);
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 2px 0 rgba(0, 0, 0, 0.55));
+  animation: shimmer 3.6s ease-in-out infinite;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -40% 0;
+  }
+}
+
+.final-ribbon {
+  display: inline-block;
+  margin: 2px 0 15px;
+  padding: 4px 30px 5px;
+  background: linear-gradient(180deg, #9a1b29, #5e0d17);
+  clip-path: polygon(0 0, 100% 0, calc(100% - 11px) 50%, 100% 100%, 0 100%, 11px 50%);
+  font-family: var(--display);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.26em;
+  text-transform: uppercase;
+  color: var(--gold-pale);
+}
+
+.final ol {
+  margin: 0 0 13px;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.final li {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.final li:first-child {
+  background: linear-gradient(90deg, rgba(242, 193, 78, 0.16), transparent 80%);
+}
+
+.final li .medal {
+  width: 24px;
+  height: 24px;
+  font-size: 12.5px;
+}
+
+.final li b {
+  flex: 1;
+  text-align: left;
+  font-family: var(--display);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--c);
+}
+
+.final li em {
+  font-family: var(--display);
+  font-size: 17px;
+  font-style: normal;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.final li:first-child em {
+  color: var(--gold);
+}
+
+.final li em small {
+  font-family: var(--ui);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--faint);
+}
+
+.final-pay {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.final-pay b {
+  margin-left: 10px;
+  font-family: var(--display);
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.final-pay.is-up b {
+  color: var(--good);
+}
+
+.final-pay.is-down b {
+  color: var(--bad);
+}
+
+.final-next {
+  font-family: var(--display);
+  font-size: 11px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+/* ---------- the odds board: a gilded plaque ---------- */
+
+.panel {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  width: calc(var(--panel) - 24px);
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  pointer-events: auto;
+  border-radius: 8px;
+  border: 1px solid #8f6a24;
+  background:
+    radial-gradient(120% 34% at 50% 0%, rgba(242, 193, 78, 0.13), transparent 70%),
+    linear-gradient(180deg, #21140c 0%, #150c08 44%, #100806 100%);
+  box-shadow:
+    inset 0 0 0 4px #150c08,
+    inset 0 0 0 5px rgba(242, 193, 78, 0.4),
+    inset 0 0 70px rgba(0, 0, 0, 0.45),
+    0 24px 60px -18px #000;
+}
+
+.panel-head {
+  padding: 11px 16px 9px;
+  text-align: center;
+}
+
+.head-crown {
+  display: block;
+  width: 33px;
+  height: 24px;
+  margin: 0 auto;
+  filter: drop-shadow(0 0 9px rgba(242, 193, 78, 0.5)) drop-shadow(0 2px 2px rgba(0, 0, 0, 0.6));
+}
+
+.panel-head h1 {
+  margin: 0;
+  font-family: var(--royal);
+  font-size: 25px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: 0.005em;
+  background: var(--foil);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 1px 0 rgba(0, 0, 0, 0.6));
+}
+
+.panel-head h1 em {
+  font-weight: 500;
+}
+
+.panel-head .flourish {
+  width: 72%;
+  margin: 5px auto 7px;
+}
+
+.head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+}
+
+.head-row p {
+  margin: 0;
+  font-size: 12.5px;
+  font-style: italic;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--muted);
+}
+
+.timer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 74px;
+  padding: 3px 11px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.38);
+  box-shadow: inset 0 1px 6px rgba(0, 0, 0, 0.6);
+  font-family: var(--display);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--gold-pale);
+  font-variant-numeric: tabular-nums;
+}
+
+.timer small {
+  margin-top: 4px;
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.timer.is-closed {
+  font-size: 18px;
+  letter-spacing: 0.06em;
+  color: var(--bad);
+}
+
+.board {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0 4px;
+  list-style: none;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+  scrollbar-width: thin;
+  scrollbar-color: var(--gold-dark) transparent;
+}
+
+.row {
+  position: relative;
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  max-height: 112px;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 5px;
+  transition: background 0.2s, box-shadow 0.2s;
+}
+
+.row::before {
+  content: "";
+  position: absolute;
+  top: 11px;
+  bottom: 11px;
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--c);
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.row.is-selected {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--c) 17%, transparent), rgba(242, 193, 78, 0.05) 62%, transparent);
+  box-shadow: inset 0 0 0 1px rgba(242, 193, 78, 0.5);
+}
+
+.row.is-selected::before {
+  opacity: 1;
+}
+
+.row.is-winner {
+  background: linear-gradient(90deg, rgba(242, 193, 78, 0.22), rgba(242, 193, 78, 0.05));
+  box-shadow: inset 0 0 0 1px var(--gold);
+}
+
+.row-hit {
+  display: block;
+  width: 100%;
+  padding: 8px 11px 7px 12px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  text-align: left;
+}
+
+.row-hit:hover {
+  background: rgba(255, 236, 190, 0.04);
+}
+
+.row-hit:focus-visible,
+.plate:focus-visible,
+.chip:focus-visible,
+.place:focus-visible {
+  outline: 2px solid var(--gold-pale);
+  outline-offset: 1px;
+}
+
+.row-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.row-id {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.row-id b {
+  font-family: var(--display);
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  line-height: 1.1;
+  color: var(--c);
+}
+
+.row-id small {
+  overflow: hidden;
+  font-size: 12px;
+  font-style: italic;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.spark {
+  flex: none;
+  width: 54px;
+  height: 20px;
+  opacity: 0.85;
+}
+
+.row-odds {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 64px;
+}
+
+.row-odds b {
+  font-family: var(--display);
+  font-size: 25px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.row.is-selected .row-odds b,
+.row.is-winner .row-odds b {
+  color: var(--gold-pale);
+}
+
+.row-odds small {
+  margin-top: 3px;
+  font-family: var(--display);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.is-up {
+  color: var(--good) !important;
+}
+
+.is-down {
+  color: var(--bad) !important;
+}
+
+.row-bar {
+  display: block;
+  height: 4px;
+  margin: 7px 0 5px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgba(255, 240, 210, 0.07);
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.6);
+}
+
+.row-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--c) 50%, #1a0f09), var(--c));
+  transition: width 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.row-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 19px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.row-badge {
+  padding: 0 6px 1px;
+  border-radius: 2px;
+  background: rgba(244, 236, 220, 0.14);
+  font-family: var(--display);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  line-height: 1.5;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.row-badge.tone-good {
+  background: rgba(242, 193, 78, 0.2);
+  color: var(--gold-pale);
+}
+
+.row-badge.tone-bad {
+  background: rgba(168, 28, 42, 0.5);
+  color: #ffd2cc;
+}
+
+.hand {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+
+/* Each card in the hand, as a tiny card. */
+.pip {
+  padding: 0 3px 1px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #fdf9ee, #e9dfc7);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+  font-family: var(--royal);
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1.35;
+  color: #17161b;
+  font-variant-numeric: lining-nums;
+}
+
+.pip.is-red {
+  color: #ad1128;
+}
+
+.hand b {
+  min-width: 20px;
+  margin-left: 4px;
+  font-family: var(--display);
+  font-size: 15px;
+  font-weight: 600;
+  text-align: right;
+  color: var(--ink);
+}
+
+.hand b.is-bust {
+  color: var(--bad);
+}
+
+.hand-empty {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-style: italic;
+  color: var(--faint);
+}
+
+.row-pos {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 8px 8px 12px;
+  padding: 5px 5px 5px 8px;
+  border-radius: 3px;
+  border: 1px dashed rgba(242, 193, 78, 0.35);
+  background: rgba(242, 193, 78, 0.06);
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.row-pos b {
+  color: var(--ink);
+}
+
+.you {
+  margin-right: 7px;
+  padding: 0 5px 1px;
+  border-radius: 2px;
+  background: var(--gold);
+  font-family: var(--display);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #33210a;
+}
+
+.row-pos button {
+  flex: none;
+  padding: 2px 9px 3px;
+  border-radius: 3px;
+  border: 1px solid var(--gold-deep);
+  background: rgba(0, 0, 0, 0.3);
+  font-family: var(--display);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--gold-pale);
+}
+
+.row-pos button:hover {
+  background: rgba(242, 193, 78, 0.16);
+}
+
+/* ---------- the bet slip: a ticket torn off the board ---------- */
+
+.slip {
+  position: relative;
+  margin: 7px 4px 0;
+  padding: 9px 14px 11px;
+  border-radius: 5px;
+  border: 1px solid rgba(242, 193, 78, 0.32);
+  background: linear-gradient(180deg, #2a1a0f, #1b100a);
+  box-shadow: inset 0 1px 0 rgba(255, 236, 190, 0.07), 0 -10px 24px -12px #000;
+}
+
+/* Punched notches either side of the perforation. */
+.slip::before,
+.slip::after {
+  content: "";
+  position: absolute;
+  top: 33px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1px solid rgba(242, 193, 78, 0.32);
+  background: #150c08;
+}
+
+.slip::before {
+  left: -7.5px;
+  clip-path: inset(-1px -1px -1px 6.5px);
+}
+
+.slip::after {
+  right: -7.5px;
+  clip-path: inset(-1px 6.5px -1px -1px);
+}
+
+.slip-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  height: 30px;
+  margin-bottom: 10px;
+  border-bottom: 1px dashed rgba(242, 193, 78, 0.38);
+  font-family: var(--display);
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.slip-head b {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--c);
+}
+
+.wallet {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--gold-pale);
+  font-variant-numeric: tabular-nums;
+}
+
+.wallet small {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.stake {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.stake-input {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 5px 9px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(242, 193, 78, 0.34);
+  background: #0d0604;
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.7);
+}
+
+.stake-input:focus-within {
+  border-color: var(--gold);
+}
+
+.stake-input input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-family: var(--display);
+  font-size: 21px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.stake-input span {
+  font-family: var(--display);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  color: var(--faint);
+}
+
+.presets {
+  flex: none;
+  display: flex;
+  gap: 5px;
+}
+
+/* Stake presets are casino chips: striped edge, flat face. */
+.chip {
+  --chip: #a31c2b;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: repeating-conic-gradient(from -9deg, #f1e7d0 0 18deg, var(--chip) 18deg 45deg);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.45), 0 2px 0 rgba(0, 0, 0, 0.55), 0 5px 10px -3px #000;
+  transition: translate 0.12s, box-shadow 0.12s;
+}
+
+.chip span {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px dashed rgba(241, 231, 208, 0.55);
+  background: var(--chip);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.3);
+  font-family: var(--display);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: #fbf4e2;
+}
+
+.chip-blue {
+  --chip: #1f4f8a;
+}
+
+.chip-green {
+  --chip: #1c6a45;
+}
+
+.chip-black {
+  --chip: #1b1614;
+}
+
+.chip-black span {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--gold);
+  border-color: rgba(242, 193, 78, 0.6);
+}
+
+.chip:hover {
+  translate: 0 -2px;
+}
+
+.chip.is-on {
+  translate: 0 -2px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.45), 0 0 0 2px var(--gold), 0 0 14px rgba(242, 193, 78, 0.6), 0 5px 10px -3px #000;
+}
+
+.quote {
+  margin: 9px 0 9px;
+}
+
+.quote div {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 1px 0;
+}
+
+/* Dotted leaders, as on a printed ticket. */
+.quote dt {
+  flex: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.quote dt::after {
+  content: "";
+  flex: 1;
+  border-bottom: 1px dotted rgba(188, 173, 148, 0.4);
+  translate: 0 -3px;
+}
+
+.quote dd {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.quote-pay {
+  margin-top: 5px;
+  padding-top: 6px !important;
+  border-top: 1px solid var(--line);
+}
+
+.quote-pay dt {
+  font-family: var(--display);
+  font-size: 14px;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+}
+
+.quote-pay dt::after {
+  border-bottom-color: transparent;
+}
+
+.quote-pay dd {
+  font-family: var(--royal);
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1;
+  background: var(--foil);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+.quote-pay dd small {
+  margin-left: 7px;
+  font-family: var(--display);
+  font-size: 12px;
+  font-weight: 500;
+  -webkit-text-fill-color: var(--muted);
+  color: var(--muted);
+}
+
+.place {
+  width: 100%;
+  padding: 9px 12px 10px;
+  border: 1px solid #fbe9a6;
+  border-radius: 5px;
+  background: linear-gradient(180deg, #fbe9a6 0%, #f2c14e 40%, #c9952f 64%, #a87a22 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), inset 0 -2px 0 rgba(111, 79, 18, 0.6), 0 3px 0 #5a3f0e, 0 12px 24px -8px rgba(242, 193, 78, 0.45);
+  font-family: var(--display);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-shadow: 0 1px 0 rgba(255, 246, 210, 0.6);
+  color: #2e1c05;
+  transition: filter 0.15s, translate 0.1s, box-shadow 0.1s;
+}
+
+.place:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.place:active:not(:disabled) {
+  translate: 0 2px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), inset 0 -2px 0 rgba(111, 79, 18, 0.6), 0 1px 0 #5a3f0e;
+}
+
+.place:disabled {
+  border-color: #6b5a3c;
+  background: linear-gradient(180deg, #6b5a3c, #45381f);
+  box-shadow: 0 3px 0 #241c0e;
+  text-shadow: none;
+  color: #c2b291;
+  cursor: not-allowed;
+}
+
+.slip-closed {
+  margin: 0;
+  font-size: 13px;
+  font-style: italic;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.note {
+  margin: 9px 0 0;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.note.is-ok {
+  color: var(--good);
+}
+
+.note.is-err {
+  color: var(--bad);
+}
+
+.demo-note {
+  padding: 8px 8px 5px;
+  font-size: 11px;
+  text-align: center;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.demo-note b {
+  margin-right: 6px;
+  padding: 0 6px 1px;
+  border: 1px solid var(--gold-dark);
+  border-radius: 2px;
+  font-family: var(--display);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--gold-deep);
+}
+
+/* ---------- narrow screens: the board becomes a bottom sheet ---------- */
+
+.is-compact .top {
+  top: 8px;
+  left: 14px;
+  gap: 5px;
+}
+
+.is-compact .brand-mark {
+  display: block;
+  font-size: 30px;
+}
+
+.is-compact .brand-sub {
+  font-size: 9.5px;
+  letter-spacing: 0.16em;
+  white-space: nowrap;
+}
+
+.is-compact .status {
+  gap: 10px;
+  padding-top: 4px;
+  font-size: 13px;
+}
+
+.is-compact .pips,
+.is-compact .spark,
+.is-compact .row-meta,
+.is-compact .row-id small,
+.is-compact .pos-detail,
+.is-compact .head-row p,
+.is-compact .head-crown,
+.is-compact .panel-head .flourish,
+.is-compact .demo-note,
+.is-compact .panel > .corner,
+.is-compact .laurel,
+.is-compact .plate-wrap .badge {
+  display: none;
+}
+
+.is-compact .banner,
+.is-compact .caption {
+  bottom: calc(var(--sheet) + 10px);
+  max-width: calc(100% - 20px);
+}
+
+.is-compact .banner {
+  padding: 6px 14px 7px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.is-compact .banner b {
+  padding-right: 10px;
+  font-size: 16px;
+}
+
+.is-compact .banner-more {
+  display: none;
+}
+
+.is-compact .plate {
+  gap: 5px;
+  padding: 1px 7px 3px;
+  font-size: 14px;
+}
+
+.is-compact .plate-chips {
+  font-size: 11px;
+}
+
+.is-compact .plate-crown {
+  top: -13px;
+  width: 20px;
+  height: 15px;
+}
+
+.is-compact .total {
+  min-width: 24px;
+  height: 21px;
+  padding: 0 6px 1px;
+  font-size: 12px;
+}
+
+.is-compact .dealer-tag {
+  padding: 2px 8px 3px;
+}
+
+.is-compact .dealer-tag span {
+  font-size: 9px;
+}
+
+.is-compact .dealer-tag b {
+  font-size: 15px;
+}
+
+.is-compact .caption {
+  padding: 6px 14px 7px 11px;
+  gap: 9px;
+}
+
+.is-compact .caption-who {
+  font-size: 15px;
+}
+
+.is-compact .caption p {
+  font-size: 13px;
+}
+
+.is-compact .panel {
+  top: auto;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  width: auto;
+  height: calc(var(--sheet) - 16px);
+  overflow-y: auto;
+}
+
+.is-compact .panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px 7px;
+  text-align: left;
+}
+
+.is-compact .panel-head h1 {
+  font-size: 19px;
+}
+
+.is-compact .timer {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 9px 4px;
+  font-size: 19px;
+}
+
+.is-compact .timer small {
+  margin: 0;
+}
+
+/* Four agents as a two-by-two grid of odds tiles. */
+.is-compact .board {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 0;
+  overflow: visible;
+}
+
+.is-compact .row-hit {
+  padding: 7px 8px 7px 10px;
+}
+
+.is-compact .row-top {
+  gap: 7px;
+}
+
+.is-compact .medal {
+  width: 22px;
+  height: 22px;
+  font-size: 11.5px;
+}
+
+.is-compact .medal-crown {
+  top: -9px;
+  width: 15px;
+  height: 11px;
+}
+
+.is-compact .row-id b {
+  font-size: 16px;
+}
+
+.is-compact .row-odds {
+  min-width: 0;
+}
+
+.is-compact .row-odds b {
+  font-size: 20px;
+}
+
+.is-compact .row-odds small {
+  display: none;
+}
+
+.is-compact .row-bar {
+  margin: 6px 0 0;
+}
+
+.is-compact .row-pos {
+  margin: 0 6px 6px 8px;
+  padding: 3px 4px 3px 6px;
+}
+
+.is-compact .slip {
+  margin: 7px 0 0;
+  padding: 8px 12px 10px;
+}
+
+.is-compact .slip::before,
+.is-compact .slip::after {
+  top: 30px;
+}
+
+.is-compact .slip-head {
+  height: 28px;
+  margin-bottom: 9px;
+}
+
+.is-compact .quote {
+  margin: 8px 0;
+}
+
+.is-compact .quote div:not(.quote-pay) {
+  display: none;
+}
+
+.is-compact .quote-pay {
+  margin-top: 0;
+  padding-top: 0 !important;
+  border-top: 0;
+}
+
+.is-compact .final {
+  padding: 30px 18px 12px;
+}
+
+.is-compact .final-crown {
+  top: -28px;
+  width: 66px;
+  height: 48px;
+}
+
+.is-compact .final h2 {
+  font-size: 40px;
+}
+
+.is-compact .final-ribbon {
+  margin-bottom: 10px;
+  font-size: 12px;
+}
+
+.is-compact .final li {
+  padding: 3px 6px;
+}
+
+/* Short desktop windows: drop the ornaments before any of the four rows. */
+@media (max-height: 850px) {
+  .stage:not(.is-compact) .head-crown,
+  .stage:not(.is-compact) .panel-head .flourish {
+    display: none;
+  }
+
+  .stage:not(.is-compact) .panel-head h1 {
+    margin-bottom: 7px;
+  }
+
+  /* Odds and their drift share a line; the slip drops its least useful row. */
+  .stage:not(.is-compact) .row-odds {
+    flex-direction: row-reverse;
+    align-items: baseline;
+    gap: 7px;
+  }
+
+  .stage:not(.is-compact) .quote div:first-child {
+    display: none;
+  }
+}
+
+/* Mid-width desktop: keep the status line and the odds rows uncrowded. */
+@media (max-width: 1180px) {
+  .pips,
+  .spark {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .badge,
+  .caption,
+  .banner,
+  .final,
+  .final-rays,
+  .final-flecks i,
+  .final-crown,
+  .final h2,
+  .plate-crown,
+  .live i {
+    animation: none;
+  }
+}

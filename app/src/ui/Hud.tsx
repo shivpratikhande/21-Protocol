@@ -1,0 +1,350 @@
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { HANDS_PER_GAME, type Card } from "../game/blackjack";
+import { arena, PLAY_S, type ArenaState, type Phase } from "../game/store";
+import { Corners, Crown, GoldDefs, Laurel } from "./ornaments";
+
+const PHASE_LABEL: Record<Phase, string> = {
+  lobby: "Opening Bets",
+  deal: "Dealing",
+  play: "Agents Deciding",
+  dealer: "Dealer Draws",
+  settle: "Hand Settled",
+  final: "Table Finished",
+};
+
+/** Stake presets, drawn as casino chips. */
+const CHIPS = [
+  { value: 5, tone: "red" },
+  { value: 10, tone: "blue" },
+  { value: 25, tone: "green" },
+] as const;
+
+/** Gold flecks that drift down over the winner's card. */
+const FLECKS = Array.from({ length: 16 }, (_, i) => ({
+  left: `${4 + ((i * 37) % 92)}%`,
+  delay: `${((i * 0.43) % 2.6).toFixed(2)}s`,
+  size: `${5 + ((i * 3) % 5)}px`,
+}));
+
+const money = (n: number) => n.toFixed(2);
+const pct = (p: number) => `${(p * 100).toFixed(1)}%`;
+const cents = (p: number) => `${(p * 100).toFixed(1)}¢`;
+const chipsText = (n: number) => Math.round(n).toLocaleString("en-US");
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const accent = (color: string) => ({ "--c": color }) as CSSProperties;
+
+function Hand({ cards, total }: { cards: Card[]; total: number | null }) {
+  if (cards.length === 0) return <span className="hand-empty">waiting for cards</span>;
+  return (
+    <span className="hand">
+      {cards.map((c) => (
+        <span key={c.id} className={c.suit === "♥" || c.suit === "♦" ? "pip is-red" : "pip"}>
+          {c.rank}
+          {c.suit}
+        </span>
+      ))}
+      <b className={total !== null && total > 21 ? "is-bust" : ""}>{total}</b>
+    </span>
+  );
+}
+
+function Sparkline({ points, color }: { points: number[]; color: string }) {
+  if (points.length < 2) return <svg className="spark" viewBox="0 0 64 22" aria-hidden />;
+  const lo = Math.min(...points);
+  const hi = Math.max(...points);
+  const span = Math.max(hi - lo, 0.04);
+  const path = points
+    .map((p, i) => `${i === 0 ? "M" : "L"}${((i / (points.length - 1)) * 64).toFixed(1)},${(20 - ((p - lo) / span) * 18).toFixed(1)}`)
+    .join(" ");
+  return (
+    <svg className="spark" viewBox="0 0 64 22" aria-hidden>
+      <path d={path} fill="none" stroke={color} strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+interface HudProps {
+  state: ArenaState;
+  selected: number;
+  onSelect: (seat: number) => void;
+}
+
+export function Hud({ state, selected, onSelect }: HudProps) {
+  const { seats, odds, phase, handNo, tableNo, bettingOpen, closesIn, wallet, caption, winner, payout } = state;
+  const [stake, setStake] = useState("10");
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Odds history for the sparklines, restarted with each table.
+  const history = useRef<{ table: number; points: number[][] }>({ table: -1, points: seats.map(() => []) });
+  useEffect(() => {
+    const h = history.current;
+    if (h.table !== tableNo) {
+      h.table = tableNo;
+      h.points = seats.map(() => []);
+    }
+    odds.forEach((o, i) => {
+      h.points[i].push(o.prob);
+      if (h.points[i].length > 90) h.points[i].shift();
+    });
+  }, [odds, tableNo]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!note) return;
+    const id = setTimeout(() => setNote(null), 4200);
+    return () => clearTimeout(id);
+  }, [note]);
+
+  const sel = seats[selected];
+  const amount = Number(stake);
+  const quote = Number.isFinite(amount) && amount > 0 ? arena.quote(selected, amount) : null;
+  const tooMuch = amount > wallet + 1e-9;
+  const order = [...seats].sort((a, b) => b.chips - a.chips || a.seat - b.seat).map((s) => s.seat);
+  // The crown goes to whoever is strictly ahead; nobody wears it while the table is level.
+  const leader = phase === "final" && winner !== null ? winner : seats[order[0]].chips > seats[order[1]].chips ? order[0] : null;
+  const lobbyLeft = Math.max(0, Math.ceil(closesIn - PLAY_S));
+
+  const place = () => {
+    const r = arena.bet(selected, amount);
+    setNote({ ok: r.ok, text: r.message });
+  };
+  const cashOut = (seat: number) => {
+    const r = arena.cashOut(seat);
+    setNote({ ok: r.ok, text: r.message });
+  };
+
+  return (
+    <div className="hud">
+      <GoldDefs />
+      <header className="top">
+        <div className="brand">
+          <span className="brand-mark">Agent Arena</span>
+          <span className="brand-sub">Table #{tableNo} · Duplicate Blackjack</span>
+        </div>
+        <div className="status">
+          <span className="live">
+            <i />
+            Live
+          </span>
+          <span className="handno">
+            Hand <b>{String(Math.max(handNo, 0)).padStart(2, "0")}</b>/{HANDS_PER_GAME}
+          </span>
+          <span className="pips" aria-hidden>
+            {Array.from({ length: HANDS_PER_GAME }, (_, i) => (
+              <i key={i} className={i < handNo - 1 || phase === "final" ? "is-done" : i === handNo - 1 ? "is-now" : ""} />
+            ))}
+          </span>
+          <span className="phase">{PHASE_LABEL[phase]}</span>
+        </div>
+      </header>
+
+      {phase === "lobby" ? (
+        <div className="banner">
+          <b>New Table</b>
+          <span>
+            First hand in {clock(lobbyLeft)}.
+            <span className="banner-more"> All four agents get the same cards, so every agent opens at 25%.</span>
+          </span>
+        </div>
+      ) : null}
+
+      {caption ? (
+        <div key={`${handNo}-${caption.seat}-${caption.text}`} className="caption" style={accent(seats[caption.seat].color)}>
+          <span className="caption-who">{seats[caption.seat].name}</span>
+          <p>“{caption.text}”</p>
+        </div>
+      ) : null}
+
+      {phase === "final" && winner !== null ? (
+        <div className="final" style={accent(seats[winner].color)}>
+          <div className="final-rays" aria-hidden />
+          <div className="final-flecks" aria-hidden>
+            {FLECKS.map((f, i) => (
+              <i key={i} style={{ left: f.left, width: f.size, height: f.size, animationDelay: f.delay }} />
+            ))}
+          </div>
+          <Corners />
+          <Crown className="final-crown" />
+          <span className="final-kicker">Table #{tableNo} · Final</span>
+          <div className="final-name">
+            <Laurel />
+            <h2>{seats[winner].name}</h2>
+            <Laurel flip />
+          </div>
+          <span className="final-ribbon">Wins the Table</span>
+          <ol>
+            {order.map((seat, i) => (
+              <li key={seat} style={accent(seats[seat].color)}>
+                <span className={i === 0 ? "medal is-first" : "medal"}>{i + 1}</span>
+                <b>{seats[seat].name}</b>
+                <em>
+                  {chipsText(seats[seat].chips)} <small>chips</small>
+                </em>
+              </li>
+            ))}
+          </ol>
+          {payout ? (
+            <p className={payout.paid >= payout.staked ? "final-pay is-up" : "final-pay is-down"}>
+              You staked {money(payout.staked)} · paid {money(payout.paid)}
+              <b>
+                {payout.paid >= payout.staked ? "+" : "−"}
+                {money(Math.abs(payout.paid - payout.staked))}
+              </b>
+            </p>
+          ) : (
+            <p className="final-pay">You had no bets on this table.</p>
+          )}
+          <span className="final-next">Next table is being seated…</span>
+        </div>
+      ) : null}
+
+      <aside className="panel">
+        <Corners />
+        <div className="panel-head">
+          <Crown className="head-crown" />
+          <h1>
+            Who Wins <em>the</em> Table?
+          </h1>
+          <span className="flourish" aria-hidden>
+            <i />
+          </span>
+          <div className="head-row">
+            <p>{bettingOpen ? "Betting closes when the final hand is dealt." : phase === "final" ? "Winning shares paid 1.00 each." : "Betting closed. Winning shares pay 1.00."}</p>
+            <div className={bettingOpen ? "timer" : "timer is-closed"}>
+              {bettingOpen ? clock(closesIn) : "Closed"}
+              <small>{bettingOpen ? "To Close" : phase === "final" ? "Settled" : "Final Hand"}</small>
+            </div>
+          </div>
+        </div>
+
+        <ul className="board">
+          {seats.map((s) => {
+            const o = odds[s.seat];
+            const up = o.drift >= 0;
+            return (
+              <li key={s.seat} className={`row${selected === s.seat ? " is-selected" : ""}${winner === s.seat ? " is-winner" : ""}`} style={accent(s.color)}>
+                <button type="button" className="row-hit" onClick={() => onSelect(s.seat)}>
+                  <span className="row-top">
+                    <span className={leader === s.seat ? "medal is-first" : "medal"}>
+                      {leader === s.seat ? <Crown className="medal-crown" /> : null}
+                      {order.indexOf(s.seat) + 1}
+                    </span>
+                    <span className="row-id">
+                      <b>{s.name}</b>
+                      <small>{s.tagline}</small>
+                    </span>
+                    <Sparkline points={history.current.points[s.seat] ?? []} color={s.color} />
+                    <span className="row-odds">
+                      <b>{pct(o.prob)}</b>
+                      <small className={Math.abs(o.drift) < 0.0005 ? "" : up ? "is-up" : "is-down"}>
+                        {Math.abs(o.drift) < 0.0005 ? "—" : `${up ? "▲" : "▼"} ${(Math.abs(o.drift) * 100).toFixed(1)}`}
+                      </small>
+                    </span>
+                  </span>
+                  <span className="row-bar">
+                    <i style={{ width: `${Math.max(2, o.prob * 100)}%` }} />
+                  </span>
+                  <span className="row-meta">
+                    <span>{chipsText(s.chips)} chips</span>
+                    {s.badge ? <span className={`row-badge tone-${s.tone}`}>{s.badge}</span> : null}
+                    <Hand cards={s.cards} total={s.total} />
+                  </span>
+                </button>
+                {o.shares > 0 ? (
+                  <div className="row-pos">
+                    <span>
+                      <i className="you">You</i>
+                      <span className="pos-detail">
+                        <b>{o.shares.toFixed(2)}</b> shares · paid {money(o.cost)} ·{" "}
+                      </span>
+                      now <b className={o.value >= o.cost ? "is-up" : "is-down"}>{money(o.value)}</b>
+                    </span>
+                    {bettingOpen ? (
+                      <button type="button" onClick={() => cashOut(s.seat)}>
+                        Cash out
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+
+        <section className="slip" style={accent(sel.color)}>
+          <div className="slip-head">
+            <span>
+              Bet On <b>{sel.name}</b> To Win
+            </span>
+            <span className="wallet">
+              {money(wallet)} <small>Play USDC</small>
+            </span>
+          </div>
+          {bettingOpen ? (
+            <>
+              <div className="stake">
+                <label className="stake-input">
+                  <input
+                    inputMode="decimal"
+                    aria-label="Stake"
+                    value={stake}
+                    onChange={(e) => setStake(e.target.value.replace(/[^0-9.]/g, "").slice(0, 8))}
+                  />
+                  <span>USDC</span>
+                </label>
+                <div className="presets">
+                  {CHIPS.map((c) => (
+                    <button key={c.value} type="button" className={`chip chip-${c.tone}${amount === c.value ? " is-on" : ""}`} onClick={() => setStake(String(c.value))}>
+                      <span>{c.value}</span>
+                    </button>
+                  ))}
+                  <button type="button" className="chip chip-black" onClick={() => setStake(String(Math.floor(wallet * 100) / 100))}>
+                    <span>Max</span>
+                  </button>
+                </div>
+              </div>
+              <dl className="quote">
+                <div>
+                  <dt>Shares</dt>
+                  <dd>{quote ? quote.shares.toFixed(2) : "—"}</dd>
+                </div>
+                <div>
+                  <dt>Average Price</dt>
+                  <dd>{quote ? cents(quote.avgPrice) : "—"}</dd>
+                </div>
+                <div>
+                  <dt>Price Moves</dt>
+                  <dd>{quote ? `${cents(quote.priceBefore)} → ${cents(quote.priceAfter)}` : "—"}</dd>
+                </div>
+                <div>
+                  <dt>Fee (2%)</dt>
+                  <dd>{quote ? money(quote.fee) : "—"}</dd>
+                </div>
+                <div className="quote-pay">
+                  <dt>Pays If {sel.name} Wins</dt>
+                  <dd>
+                    {quote ? money(quote.shares) : "—"}
+                    {quote ? <small>{(quote.shares / quote.stake).toFixed(2)}×</small> : null}
+                  </dd>
+                </div>
+              </dl>
+              <button type="button" className="place" disabled={!quote || tooMuch} onClick={place}>
+                {tooMuch ? "Not Enough Balance" : `Bet ${quote ? money(amount) : ""} on ${sel.name}`}
+              </button>
+            </>
+          ) : (
+            <p className="slip-closed">
+              {phase === "final"
+                ? "This table is settled. A new one opens in a moment."
+                : "Betting is closed for this table. Open bets settle when the final hand ends: each winning share pays 1.00."}
+            </p>
+          )}
+          {note ? <p className={note.ok ? "note is-ok" : "note is-err"}>{note.text}</p> : null}
+        </section>
+
+        <footer className="demo-note">
+          <b>Demo Table</b> Play money · odds follow the pm-AMM curve
+        </footer>
+      </aside>
+    </div>
+  );
+}

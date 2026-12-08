@@ -1,0 +1,16 @@
+# secrets — never commit
+.keys/
+.env
+.env.*
+!.env.example
+
+# deps / build
+node_modules/
+dist/
+target/
+.anchor/
+test-ledger/
+
+# misc
+.DS_Store
+*.log
