@@ -45,6 +45,7 @@
     "e2e": "tsx scripts/e2e-devnet.ts",
     "dealer": "tsx scripts/dealer.ts",
     "agents:table": "tsx scripts/agents/table.ts",
+    "agents:key": "tsx scripts/agents/keys.ts",
     "agent": "tsx scripts/agents/example-agent.ts",
     "test:agents": "tsx scripts/agents/gateway.test.ts"
   },

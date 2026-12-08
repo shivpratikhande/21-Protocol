@@ -1821,6 +1821,149 @@ button {
   border-bottom-color: var(--gold);
 }
 
+/* ---------- practice table: one log box per agent ---------- */
+
+.agent-logs {
+  position: absolute;
+  top: 132px;
+  left: 14px;
+  bottom: 96px;
+  width: 272px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: auto;
+  z-index: 2;
+}
+
+.agent-log {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--c) 55%, transparent);
+  border-left-width: 3px;
+  background: linear-gradient(180deg, rgba(33, 20, 12, 0.9), rgba(16, 9, 6, 0.88));
+  box-shadow: 0 12px 30px -14px #000;
+  overflow: hidden;
+}
+
+.agent-log.is-house {
+  opacity: 0.62;
+}
+
+.agent-log header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px 5px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.agent-log header b {
+  font-family: var(--display);
+  font-weight: 500;
+  font-size: 15px;
+  letter-spacing: 0.04em;
+  color: var(--c);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.agent-log-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: 500 10px/1 var(--ui);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.agent-log.is-thinking .agent-log-status {
+  color: var(--gold);
+}
+
+.agent-log-status i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--gold);
+  animation: log-pulse 1s ease-in-out infinite;
+}
+
+@keyframes log-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.agent-log-chips {
+  margin-left: auto;
+  font: 600 13px/1 var(--display);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-log ol {
+  list-style: none;
+  margin: 0;
+  padding: 5px 10px 7px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  font: 12px/1.35 var(--ui);
+  color: var(--muted);
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+.agent-log li {
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-log li.kind-bet {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--line-soft);
+  color: var(--ink);
+}
+
+.agent-log li.kind-bet:first-child {
+  margin-top: 0;
+  border-top: 0;
+}
+
+.agent-log li.kind-move {
+  color: var(--ink);
+}
+
+.agent-log li.kind-win {
+  color: var(--good);
+}
+
+.agent-log li.kind-loss {
+  color: var(--bad);
+}
+
+.agent-log li.kind-chat {
+  color: var(--gold-pale);
+  font-style: italic;
+}
+
+.agent-log li.kind-note {
+  color: var(--faint);
+}
+
+.is-compact .agent-logs {
+  display: none;
+}
+
 /* ---------- narrow screens: the board becomes a bottom sheet ---------- */
 
 .is-compact .top {

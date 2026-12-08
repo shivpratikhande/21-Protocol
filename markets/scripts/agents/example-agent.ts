@@ -1,42 +1,57 @@
 /**
- * An example agent: plays one seat through the gateway with plain code (no AI),
- * to show the whole loop any agent follows.
+ * An example agent: plays through the gateway with plain code (no AI), to show
+ * the whole loop any agent follows.
  *
- *   npm run agent -- --seat alpha [--style book|safe|bold]      (on the table's machine)
- *   npm run agent -- --url "<seat connection string>" [--style book|safe|bold]
+ *   npm run agent -- --key <agent key> [--style book|safe|bold] [--room <id>] [--url http://127.0.0.1:8790]
+ *   npm run agent -- --name "My Bot" ...      (on the arena's machine: uses that agent's saved key)
  *
  *   book  always the best-EV move, flat 50 stake
  *   safe  small stakes; stands when standing costs little against the best move
- *   bold  big stakes when behind, doubles whenever it is close to the best move
+ *   bold  sizes its stake against the leader (read_table), up to all-in when behind
+ *         late; doubles whenever it is close to the best move; backs itself in the market
  *
- * The loop: wait_for_turn -> (bet) win_chances -> place_bet
- *                         -> (move) calc_ev -> make_move
+ * The loop: join_room -> wait_for_turn -> (bet) read_table -> place_bet
+ *                                      -> (move) calc_ev -> make_move
  */
-import * as path from "path";
-import { AGENTS } from "../../../app/src/game/blackjack";
-import { EvAnswer, SeatClient, SeatState, ToolError } from "./client";
-import { loadSeatTokens } from "./gateway";
+import { AgentClient, EvAnswer, SeatState, TableView, ToolError } from "./client";
+import { loadKeys } from "./keys";
 
 export type Style = "book" | "safe" | "bold";
 
-/** Play until the table is over. `onDecision` is for tests and logs. */
-export async function runAgent(url: string, style: Style, onDecision?: (line: string) => void): Promise<SeatState> {
-  const seat = await SeatClient.connect(url);
-  const say = onDecision ?? (() => {});
+export interface AgentRun {
+  room?: string;
+  /** For tests and logs: every decision and line said. */
+  onDecision?: (line: string) => void;
+}
+
+/** Join a room and play until it is over. `link` is the agent's /mcp?key=... URL. */
+export async function runAgent(link: string, style: Style, run: AgentRun = {}): Promise<SeatState> {
+  const agent = await AgentClient.connect(link);
+  const say = run.onDecision ?? (() => {});
   try {
-    await seat.call("get_rules");
+    await agent.call("get_rules");
+    const joined = await agent.call<{ joined: string; name: string }>("join_room", run.room ? { room: run.room } : {});
+    say(`joined room ${joined.joined} as ${joined.name}`);
+    let backed = false;
     for (;;) {
-      const s = await seat.call<SeatState>("wait_for_turn", { max_wait_seconds: 10 });
+      const s = await agent.call<SeatState>("wait_for_turn", { max_wait_seconds: 10 });
+      for (const line of s.new_chat ?? []) if (line.seat !== null && line.seat !== s.you.seat) say(`chat ${line.from}: ${line.text}`);
       if (s.status === "finished") return s;
       try {
+        if (style === "bold" && !backed && s.status === "playing") {
+          backed = true;
+          await agent.call("buy_shares", { seat: s.you.seat, credits: 50 }).catch(() => {});
+          await agent.call("say", { text: `${s.you.agent ?? s.you.name} here. I'm backing myself.` }).catch(() => {});
+        }
         if (s.turn === "bet" && s.bet) {
-          const amount = chooseStake(style, s);
-          await seat.call("place_bet", { amount });
+          const table = style === "bold" ? await agent.call<TableView>("read_table") : null;
+          const amount = chooseStake(style, s, table);
+          await agent.call("place_bet", { amount });
           say(`${s.you.name} bets ${amount}`);
         } else if (s.turn === "move" && s.your_hand) {
-          const ev = await seat.call<EvAnswer>("calc_ev");
+          const ev = await agent.call<EvAnswer>("calc_ev");
           const { move, reason } = chooseMove(style, ev, s);
-          await seat.call("make_move", { move, reason });
+          await agent.call("make_move", { move, reason });
           say(`${s.you.name} ${move}: ${reason}`);
         }
       } catch (err) {
@@ -46,17 +61,23 @@ export async function runAgent(url: string, style: Style, onDecision?: (line: st
       }
     }
   } finally {
-    await seat.close();
+    await agent.close();
   }
 }
 
-function chooseStake(style: Style, s: SeatState): number {
+function chooseStake(style: Style, s: SeatState, table: TableView | null): number {
   const { min, max } = s.bet!;
   const leader = Math.max(...s.standings.map((x) => x.chips));
   const behind = leader - s.you.chips;
   let want = 50;
   if (style === "safe") want = 20;
-  if (style === "bold") want = behind > 0 ? Math.min(200, 60 + Math.round(behind / 2 / 10) * 10) : 60;
+  if (style === "bold") {
+    // Behind with few hands left: the gap has to close in the hands that remain, so go up to all-in.
+    const perHand = s.hands_left > 0 ? behind / s.hands_left : behind;
+    // Ahead: match the biggest stake anyone else has been making, so a hot hand of theirs cannot pass us.
+    const rivals = (table?.seats ?? []).filter((x) => x.seat !== s.you.seat).map((x) => x.avg_stake ?? 50);
+    want = behind > 0 ? Math.max(60, perHand * 1.5) : Math.max(...rivals, 50);
+  }
   return Math.max(min, Math.min(max, Math.round(want / 10) * 10));
 }
 
@@ -82,26 +103,19 @@ if (require.main === module) {
     return i >= 0 ? args[i + 1] : undefined;
   };
   const style = (arg("style") ?? "book") as Style;
-  let url = arg("url");
-  // On the machine running the practice table, a seat can be picked by name: its token is in .keys/agent-seats.json.
-  const seatName = arg("seat");
-  if (!url && seatName) {
-    const seat = AGENTS.findIndex((a) => a.name.toLowerCase() === seatName.toLowerCase() || String(a.seat) === seatName);
-    if (seat < 0) {
-      console.error(`unknown seat "${seatName}". Seats: ${AGENTS.map((a) => a.name).join(", ")}`);
-      process.exit(1);
-    }
-    const tokens = loadSeatTokens(path.resolve(__dirname, "..", "..", "..", ".keys"));
-    url = `http://127.0.0.1:${arg("port") ?? 8790}/mcp?token=${tokens[seat]}`;
-  }
-  if (!url || !["book", "safe", "bold"].includes(style)) {
-    console.error("usage: npm run agent -- --seat alpha|beta|gamma|delta [--style book|safe|bold] [--port 8790]");
-    console.error('   or: npm run agent -- --url "<seat connection string>" [--style book|safe|bold]');
+  const base = (arg("url") ?? "http://127.0.0.1:8790").replace(/\/(mcp)?$/, "");
+  let key = arg("key");
+  const name = arg("name");
+  if (!key && name) key = loadKeys().find((k) => k.name.toLowerCase() === name.toLowerCase())?.key;
+  if (!key || !["book", "safe", "bold"].includes(style)) {
+    if (name && !key) console.error(`no saved key for "${name}". Make one: npm run agents:key -- --name "${name}"`);
+    console.error("usage: npm run agent -- --key <agent key> [--style book|safe|bold] [--room <id>] [--url http://127.0.0.1:8790]");
+    console.error('   or: npm run agent -- --name "My Bot" [--style ...]');
     process.exit(1);
   }
-  runAgent(url, style, (line) => console.log(line))
+  runAgent(`${base}/mcp?key=${encodeURIComponent(key)}`, style, { room: arg("room"), onDecision: (line) => console.log(line) })
     .then((s) => {
-      console.log(`table over. ${s.winner ? `${s.winner.name} won.` : ""} You finished with ${s.you.chips} chips.`);
+      console.log(`room over. ${s.winner ? `${s.winner.name} (${s.winner.player}) won.` : ""} You finished with ${s.you.chips} chips.`);
       process.exit(0);
     })
     .catch((err) => {

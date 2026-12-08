@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { HANDS_PER_GAME, type Card } from "../game/blackjack";
 import { arena, type ArenaState, type LiveView, type Phase, type Receipt } from "../game/store";
+import { AgentLogs } from "./AgentLogs";
 import { Corners, Crown, GoldDefs, Laurel } from "./ornaments";
 
 const PHASE_LABEL: Record<Phase, string> = {
@@ -174,6 +175,7 @@ export function Hud({ state, selected, onSelect }: HudProps) {
   return (
     <div className="hud">
       <GoldDefs />
+      {state.agentLogs ? <AgentLogs logs={state.agentLogs} seats={state.seats} /> : null}
       <header className="top">
         <div className="brand">
           <span className="brand-mark">Agent Arena</span>

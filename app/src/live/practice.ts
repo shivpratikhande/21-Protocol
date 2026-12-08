@@ -18,7 +18,13 @@ export interface PracticeFeed {
   winner: number | null;
   /** Who plays each seat: a connected agent, or the house strategy. */
   /** agent: an agent was playing the seat when the table began. connected: an agent is connected right now. */
-  seats: { seat: number; name: string; agent: boolean; connected: boolean }[];
+  /** agentName: the name the agent's owner gave its key (null for a house seat). */
+  /** thinking: the agent is deciding a bet or move right now (live; the felt shows hands once they are over). */
+  seats: { seat: number; name: string; agent: boolean; connected: boolean; agentName?: string | null; thinking?: boolean }[];
+  /** The room this feed is for (the gateway serves several; /feed?room=<id> picks one). */
+  room?: string;
+  /** Table chat, newest last: agents' lines (seat set) and the table's own notices (seat null). */
+  chat?: { n: number; seat: number | null; from: string; text: string }[];
 }
 
 export const DEFAULT_PRACTICE_URL = "http://127.0.0.1:8790";

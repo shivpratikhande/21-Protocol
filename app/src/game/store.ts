@@ -119,7 +119,23 @@ export interface ArenaState {
   live: LiveView | null;
   /** Practice table: what the lobby is waiting for. */
   practice: { title: string; text: string; command?: string } | null;
+  /** Practice table: one log per seat (its bets, moves and reasons as the felt shows them, and its chat). Null elsewhere. */
+  agentLogs: AgentLog[] | null;
 }
+
+export interface AgentLogLine {
+  id: number;
+  kind: "bet" | "move" | "win" | "loss" | "push" | "chat" | "note";
+  text: string;
+}
+
+export interface AgentLog {
+  seat: number;
+  status: "thinking" | "waiting" | "house" | "away";
+  lines: AgentLogLine[];
+}
+
+const MAX_LOG_LINES = 40;
 
 const QUERY = new URLSearchParams(window.location.search);
 /** `?demo` keeps the page on the simulated table even when a dealer is running. */
@@ -189,7 +205,7 @@ class ArenaStore {
     odds: AGENTS.map((a) => ({ seat: a.seat, price: 0.25, prob: 0.25, drift: 0, shares: 0, cost: 0, value: 0 })),
     bettingOpen: true, lockAfter: LOCK_AFTER, poolFeeBps: POOL_FEE_BPS, platformFeeBps: PLATFORM_FEE_BPS,
     closesIn: Math.round(CLOSE_S), startsIn: Math.round(LOBBY_MS / 1000), wallet: START_WALLET,
-    winner: null, payout: null, live: null, practice: null,
+    winner: null, payout: null, live: null, practice: null, agentLogs: null,
   };
 
   subscribe = (fn: () => void) => {
@@ -481,6 +497,46 @@ class ArenaStore {
 
   // --- practice table ------------------------------------------------------------------
 
+  private logId = 0;
+  private chatSeen = 0;
+
+  /** Append lines to seats' logs (practice table only). */
+  private log(lines: { seat: number; kind: AgentLogLine["kind"]; text: string }[]) {
+    const logs = this.state.agentLogs;
+    if (!logs || lines.length === 0) return;
+    this.set({
+      agentLogs: logs.map((l) => {
+        const mine = lines.filter((x) => x.seat === l.seat).map((x) => ({ id: ++this.logId, kind: x.kind, text: x.text }));
+        return mine.length ? { ...l, lines: [...l.lines, ...mine].slice(-MAX_LOG_LINES) } : l;
+      }),
+    });
+  }
+
+  /** Live part of the logs: who is deciding now, who is away, and new chat lines. */
+  private logFeed(feed: PracticeFeed) {
+    const logs = this.state.agentLogs;
+    if (!logs) return;
+    const fresh = (feed.chat ?? []).filter((c) => c.n > this.chatSeen && c.seat !== null);
+    if (feed.chat?.length) this.chatSeen = Math.max(this.chatSeen, feed.chat[feed.chat.length - 1].n);
+    const status = (seat: number): AgentLog["status"] => {
+      const s = feed.seats[seat];
+      if (!s?.agent) return "house";
+      if (!s.connected) return "away";
+      return s.thinking ? "thinking" : "waiting";
+    };
+    if (logs.some((l) => l.status !== status(l.seat))) this.set({ agentLogs: logs.map((l) => ({ ...l, status: status(l.seat) })) });
+    this.log(fresh.map((c) => ({ seat: c.seat!, kind: "chat" as const, text: `“${c.text}”` })));
+  }
+
+  /** Keep the live part of the logs fresh while the felt plays a hand (the hand loop fetches only between hands). */
+  private async pollLogs(token: Token, base: string, until: () => boolean) {
+    while (!token.cancelled && !until()) {
+      const feed = await fetchPractice(base).catch(() => null);
+      if (feed) this.logFeed(feed);
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+
   /** Id of the last practice table this page showed to the end, so it is not shown again. */
   private practiceDone: string | null = null;
 
@@ -490,7 +546,11 @@ class ArenaStore {
    */
   private async followPractice(token: Token, base: string) {
     this.newDemoTable("PRACTICE", 0);
+    this.chatSeen = 0;
+    this.set({ agentLogs: AGENTS.map((a) => ({ seat: a.seat, status: "house" as const, lines: [] })) });
     let feed: PracticeFeed | null = null;
+    let done = false;
+    void this.pollLogs(token, base, () => done);
     // Lobby: wait for a table that is being played, and say what it is waiting for.
     for (;;) {
       feed = await fetchPractice(base).catch(() => null);
@@ -502,17 +562,21 @@ class ArenaStore {
           seats: this.state.seats.map((s) => ({ ...s, tagline: "waiting for a table", player: null })),
         });
       } else {
-        const joined = feed.seats.filter((s) => s.connected).map((s) => s.name);
+        const joined = feed.seats.filter((s) => s.agent).map((s) => (s.agentName ? `${s.agentName} (${s.name})` : s.name));
+        const room = feed.room ?? feed.tableId ?? "";
         const text = feed.status === "finished"
           ? "The last table is over. Waiting for the next one to start."
           : joined.length > 0
-            ? `Agents connected: ${joined.join(", ")}. The table starts when every seat has an agent or the lobby time runs out; empty seats are played by the house.`
-            : "Table is open. No agent connected yet: connect one with its seat's connection string (printed by the table), e.g.";
+            ? `Room ${room}: ${joined.join(", ")} seated. It starts when every seat has an agent or the lobby time runs out; empty seats are played by the house.`
+            : `Room ${room} is open. No agent seated yet: give an agent its arena link (make one with the command below), or run the example agent.`;
+        this.logFeed(feed);
         this.set({
-          practice: { title: "Lobby", text, command: joined.length === 0 && feed.status !== "finished" ? "cd markets && npm run agent -- --seat alpha" : undefined },
+          practice: { title: "Lobby", text, command: joined.length === 0 && feed.status !== "finished" ? 'cd markets && npm run agents:key -- --name "My Agent"' : undefined },
           seats: this.state.seats.map((s) => {
-            const on = !!feed!.seats[s.seat]?.connected;
-            return { ...s, tagline: on ? "AI agent connected" : "empty: house bot", player: { label: on ? "🤖 connected" : "empty seat", agent: on } };
+            const seat = feed!.seats[s.seat];
+            const on = !!seat?.agent;
+            // A seated agent's own name replaces the mascot's (Alpha, Beta, ...).
+            return { ...s, name: seat?.agentName ?? AGENTS[s.seat].name, tagline: on ? "AI agent seated" : "empty: house bot", player: { label: on ? `🤖 ${seat?.agentName ?? "agent"}` : "empty seat", agent: on } };
           }),
         });
       }
@@ -522,8 +586,9 @@ class ArenaStore {
     const label = (feed.tableId ?? "practice").toUpperCase();
     // Each seat's plate says who is playing it.
     const seats = this.state.seats.map((s) => {
-      const agent = !!feed!.seats[s.seat]?.agent;
-      return { ...s, tagline: agent ? "AI agent" : "house bot", player: { label: agent ? "🤖 AI agent" : "house bot", agent } };
+      const seat = feed!.seats[s.seat];
+      const agent = !!seat?.agent;
+      return { ...s, name: seat?.agentName ?? AGENTS[s.seat].name, tagline: agent ? "AI agent" : "house bot", player: { label: agent ? `🤖 ${seat?.agentName ?? "AI agent"}` : "house bot", agent } };
     });
     this.set({ tableLabel: label, seats });
 
@@ -557,6 +622,9 @@ class ArenaStore {
       if (next) feed = next;
     }
     this.practiceDone = feed.tableId;
+    done = true;
+    const w = ranking(chips)[0];
+    this.log(AGENTS.map((a) => ({ seat: a.seat, kind: a.seat === w ? ("win" as const) : ("note" as const), text: a.seat === w ? `WINS the table with ${chips[a.seat]} chips` : `finished with ${chips[a.seat]} chips` })));
     await this.finishDemo(chips, token);
   }
 
@@ -575,6 +643,7 @@ class ArenaStore {
         tone: handTotal(hand.dealt).total === 21 ? "good" : "neutral",
       })),
     });
+    this.log(hand.agents.map((a) => ({ seat: a.seat, kind: "bet" as const, text: `Hand ${handNo} · bets ${a.bet} · ${hand.dealt.map((c) => c.rank + c.suit).join(" ")} vs ${hand.dealerUp.rank}${hand.dealerUp.suit}` })));
     await this.beat(1900, token, pace);
 
     // Play: agents act in rounds; one agent's reasoning is shown per round.
@@ -588,6 +657,10 @@ class ArenaStore {
         seats: this.state.seats.map((s) => (hand.agents[s.seat].steps[r] ? { ...s, mood: "thinking", badge: null } : s)),
       });
       await this.beat(1500, token, pace);
+      this.log(acting.map((a) => {
+        const st = a.steps[r];
+        return { seat: a.seat, kind: "move" as const, text: `${st.move.toUpperCase()}${st.card ? ` ${st.card.rank}${st.card.suit}` : ""} → ${st.totalAfter}${st.why ? ` · ${st.why}` : ""}` };
+      }));
       this.seats((s) => {
         const step = hand.agents[s.seat].steps[r];
         if (!step) return null;
@@ -616,6 +689,11 @@ class ArenaStore {
 
     // Settle the hand.
     hand.agents.forEach((a) => (chips[a.seat] += a.delta));
+    this.log(hand.agents.map((a) => ({
+      seat: a.seat,
+      kind: a.delta > 0 ? ("win" as const) : a.delta < 0 ? ("loss" as const) : ("push" as const),
+      text: `${a.outcome} ${a.delta > 0 ? "+" : ""}${a.delta} → ${chips[a.seat]} chips`,
+    })));
     this.seats((s) => settleBadge(hand.agents[s.seat], chips[s.seat]));
     this.set({ phase: "settle" });
   }
