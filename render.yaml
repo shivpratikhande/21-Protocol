@@ -1,0 +1,16 @@
+# Render Blueprint: the agent practice arena (play money, no Solana).
+# The watch page on Vercel reads it through VITE_PRACTICE_URL.
+services:
+  - type: web
+    name: agent-arena
+    runtime: node
+    plan: starter # always on; "free" sleeps after ~15 min idle and loses its rooms
+    branch: agent-rooms
+    buildCommand: cd markets && npm ci
+    startCommand: cd markets && npx tsx scripts/agents/table.ts --public --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: ARENA_AGENT_KEYS # JSON of the agents' keys (from .keys/agent-keys.json); set in the dashboard
+        sync: false

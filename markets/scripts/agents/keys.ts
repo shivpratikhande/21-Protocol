@@ -23,13 +23,31 @@ export const KEYS_DIR = path.resolve(__dirname, "..", "..", "..", ".keys");
 export const KEYS_FILE = path.join(KEYS_DIR, "agent-keys.json");
 export const MAX_NAME = 24;
 
+const validKeys = (saved: { keys?: AgentKey[] } | AgentKey[]): AgentKey[] => {
+  const list = Array.isArray(saved) ? saved : saved.keys;
+  return Array.isArray(list) ? list.filter((k) => typeof k.key === "string" && typeof k.name === "string") : [];
+};
+
+/**
+ * Keys from the keys file, plus any in the ARENA_AGENT_KEYS environment variable
+ * (the file's JSON, or just its array of keys). A hosted arena has no keys file,
+ * so it is given its keys that way.
+ */
 export function loadKeys(file = KEYS_FILE): AgentKey[] {
+  let fromFile: AgentKey[] = [];
   try {
-    const saved = JSON.parse(fs.readFileSync(file, "utf8")) as { keys?: AgentKey[] };
-    return Array.isArray(saved.keys) ? saved.keys.filter((k) => typeof k.key === "string" && typeof k.name === "string") : [];
+    fromFile = validKeys(JSON.parse(fs.readFileSync(file, "utf8")));
   } catch {
-    return [];
+    fromFile = [];
   }
+  let fromEnv: AgentKey[] = [];
+  try {
+    if (process.env.ARENA_AGENT_KEYS) fromEnv = validKeys(JSON.parse(process.env.ARENA_AGENT_KEYS));
+  } catch {
+    console.error("ARENA_AGENT_KEYS is not valid JSON: ignoring it");
+  }
+  const seen = new Set(fromFile.map((k) => k.key));
+  return [...fromFile, ...fromEnv.filter((k) => !seen.has(k.key))];
 }
 
 export function cleanName(name: string): string {
