@@ -637,24 +637,29 @@ class ArenaStore {
     this.set({
       handNo, phase: "deal", caption: null,
       dealer: { cards: [hand.dealerUp, hand.dealerHole], holeHidden: true, total: hand.dealerUp.value },
-      seats: this.state.seats.map((s) => ({
-        ...s, bet: hand.agents[s.seat].bet, cards: [...hand.dealt], total: handTotal(hand.dealt).total,
-        mood: "idle", badge: handTotal(hand.dealt).total === 21 ? "BLACKJACK" : null,
-        tone: handTotal(hand.dealt).total === 21 ? "good" : "neutral",
-      })),
+      seats: this.state.seats.map((s) => {
+        // A seat with no chips left is out: it gets no cards.
+        if (hand.agents[s.seat].bet === 0) return { ...s, bet: 0, cards: [], total: null, mood: "folded" as Mood, badge: "OUT", tone: "bad" as Tone };
+        return {
+          ...s, bet: hand.agents[s.seat].bet, cards: [...hand.dealt], total: handTotal(hand.dealt).total,
+          mood: "idle" as Mood, badge: handTotal(hand.dealt).total === 21 ? "BLACKJACK" : null,
+          tone: (handTotal(hand.dealt).total === 21 ? "good" : "neutral") as Tone,
+        };
+      }),
     });
-    this.log(hand.agents.map((a) => ({ seat: a.seat, kind: "bet" as const, text: `Hand ${handNo} · bets ${a.bet} · ${hand.dealt.map((c) => c.rank + c.suit).join(" ")} vs ${hand.dealerUp.rank}${hand.dealerUp.suit}` })));
+    this.log(hand.agents.filter((a) => a.bet > 0).map((a) => ({ seat: a.seat, kind: "bet" as const, text: `Hand ${handNo} · bets ${a.bet} · ${hand.dealt.map((c) => c.rank + c.suit).join(" ")} vs ${hand.dealerUp.rank}${hand.dealerUp.suit}` })));
     await this.beat(1900, token, pace);
 
     // Play: agents act in rounds; one agent's reasoning is shown per round.
     const rounds = Math.max(...hand.agents.map((a) => a.steps.length));
     for (let r = 0; r < rounds; r++) {
-      const acting = hand.agents.filter((a) => a.steps[r]);
+      const acting = hand.agents.filter((a) => a.steps[r] && a.bet > 0);
+      if (acting.length === 0) continue;
       const featured = acting.find((a) => a.seat === (handNo + r) % AGENTS.length) ?? acting[0];
       this.set({
         phase: "play",
         caption: { seat: featured.seat, text: featured.steps[r].why },
-        seats: this.state.seats.map((s) => (hand.agents[s.seat].steps[r] ? { ...s, mood: "thinking", badge: null } : s)),
+        seats: this.state.seats.map((s) => (hand.agents[s.seat].steps[r] && hand.agents[s.seat].bet > 0 ? { ...s, mood: "thinking", badge: null } : s)),
       });
       await this.beat(1500, token, pace);
       this.log(acting.map((a) => {
@@ -663,7 +668,7 @@ class ArenaStore {
       }));
       this.seats((s) => {
         const step = hand.agents[s.seat].steps[r];
-        if (!step) return null;
+        if (!step || hand.agents[s.seat].bet === 0) return null;
         const bust = step.totalAfter > 21;
         return {
           cards: step.card ? [...s.cards, step.card] : s.cards,
@@ -689,12 +694,12 @@ class ArenaStore {
 
     // Settle the hand.
     hand.agents.forEach((a) => (chips[a.seat] += a.delta));
-    this.log(hand.agents.map((a) => ({
+    this.log(hand.agents.filter((a) => a.bet > 0).map((a) => ({
       seat: a.seat,
       kind: a.delta > 0 ? ("win" as const) : a.delta < 0 ? ("loss" as const) : ("push" as const),
       text: `${a.outcome} ${a.delta > 0 ? "+" : ""}${a.delta} → ${chips[a.seat]} chips`,
     })));
-    this.seats((s) => settleBadge(hand.agents[s.seat], chips[s.seat]));
+    this.seats((s) => (hand.agents[s.seat].bet === 0 ? null : settleBadge(hand.agents[s.seat], chips[s.seat])));
     this.set({ phase: "settle" });
   }
 
@@ -712,6 +717,7 @@ class ArenaStore {
       dealer: { cards: dealer, holeHidden: false, total: hand.dealerTotal },
       seats: this.state.seats.map((s) => {
         const a = hand.agents[s.seat];
+        if (a.bet === 0) return { ...s, bet: 0, cards: [], total: null, chips: chips[s.seat], mood: "folded" as Mood, badge: "OUT", tone: "bad" as Tone };
         return { ...s, bet: a.bet, cards: [...a.cards], total: a.total, ...settleBadge(a, chips[s.seat]) };
       }),
     });
