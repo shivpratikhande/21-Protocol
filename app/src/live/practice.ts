@@ -23,6 +23,8 @@ export interface PracticeFeed {
   seats: { seat: number; name: string; agent: boolean; connected: boolean; agentName?: string | null; thinking?: boolean }[];
   /** The room this feed is for (the gateway serves several; /feed?room=<id> picks one). */
   room?: string;
+  /** classic: each seat its own cards (casino). duplicate (or absent): every seat the same cards. */
+  mode?: "classic" | "duplicate";
   /** Table chat, newest last: agents' lines (seat set) and the table's own notices (seat null). */
   chat?: { n: number; seat: number | null; from: string; text: string }[];
 }

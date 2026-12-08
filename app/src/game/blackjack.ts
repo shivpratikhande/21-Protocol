@@ -150,10 +150,20 @@ export interface AgentHand {
   delta: number;
 }
 
+/**
+ * How a hand is dealt.
+ *   duplicate  every seat plays its own copy of the same deck: same cards, only decisions differ.
+ *   classic    casino blackjack: each seat gets its own cards from one shuffled deck.
+ * Either way there is one dealer hand that every seat plays against.
+ */
+export type DealMode = "duplicate" | "classic";
+
 export interface HandResult {
   handNo: number;
-  /** The two cards every agent starts with. */
+  /** The two cards every agent starts with (duplicate). In classic, seat 0's; each seat's own are in agents[i].cards. */
   dealt: [Card, Card];
+  /** Classic: how the hand was dealt (absent = duplicate). */
+  mode?: DealMode;
   dealerUp: Card;
   dealerHole: Card;
   /** Dealer's draws after the hole card is turned. */
@@ -174,9 +184,13 @@ export function legalStake(asked: number, chips: number): number {
   return Math.max(MIN_BET, Math.min(cap, Math.round(asked / 10) * 10));
 }
 
-/** The cards of one hand, fixed before anyone acts: the agents' shared deck and the dealer's hand. */
+/** The cards of one hand, fixed before anyone acts: each seat's cards and the dealer's hand. */
 interface Deal {
-  deck: Card[];
+  mode: DealMode;
+  /** Each seat's two starting cards. */
+  start: [Card, Card][];
+  /** Each seat's next cards, in the order it draws them. */
+  draws: Card[][];
   dealt: [Card, Card];
   dealerUp: Card;
   dealerHole: Card;
@@ -190,8 +204,12 @@ interface Deal {
  * identical copy); the dealer draws from the back, so the dealer's hand is the
  * same for everybody.
  */
-function dealHand(handNo: number, random: () => number, tableTag: string): Deal {
+function dealHand(handNo: number, random: () => number, tableTag: string, mode: DealMode = "duplicate"): Deal {
   const deck = shuffledDeck(random, `${tableTag}-h${handNo}`);
+  return mode === "classic" ? dealClassic(deck) : dealDuplicate(deck);
+}
+
+function dealDuplicate(deck: Card[]): Deal {
   const dealerUp = deck[1];
   const dealerHole = deck[51];
   const dealerCards = [dealerUp, dealerHole];
@@ -203,8 +221,41 @@ function dealHand(handNo: number, random: () => number, tableTag: string): Deal 
     dealerDraws.push(c);
   }
   const dealerTotal = handTotal(dealerCards).total;
+  const dealt: [Card, Card] = [deck[0], deck[2]];
+  // Every seat holds the same cards and draws the same next ones.
+  const draws = deck.slice(3, back + 1);
   return {
-    deck, dealt: [deck[0], deck[2]], dealerUp, dealerHole, dealerDraws, dealerTotal,
+    mode: "duplicate", start: AGENTS.map(() => dealt), draws: AGENTS.map(() => draws),
+    dealt, dealerUp, dealerHole, dealerDraws, dealerTotal,
+    dealerBlackjack: dealerTotal === 21 && dealerCards.length === 2,
+  };
+}
+
+/**
+ * Casino order: one card to each seat, the dealer's up card, a second card to
+ * each seat, the hole card. The dealer's draws come next, then each seat gets
+ * its own run of the rest of the deck to draw from, so no seat's play (or speed)
+ * can change another seat's cards. Every card is used at most once.
+ */
+function dealClassic(deck: Card[]): Deal {
+  const n = AGENTS.length;
+  let p = 0;
+  const first = AGENTS.map(() => deck[p++]);
+  const dealerUp = deck[p++];
+  const start = AGENTS.map((_, i) => [first[i], deck[p++]] as [Card, Card]);
+  const dealerHole = deck[p++];
+  const dealerCards = [dealerUp, dealerHole];
+  const dealerDraws: Card[] = [];
+  while (handTotal(dealerCards).total < 17) {
+    const c = deck[p++];
+    dealerCards.push(c);
+    dealerDraws.push(c);
+  }
+  const dealerTotal = handTotal(dealerCards).total;
+  const each = Math.floor((deck.length - p) / n);
+  const draws = AGENTS.map((_, i) => deck.slice(p + i * each, p + (i + 1) * each));
+  return {
+    mode: "classic", start, draws, dealt: start[0], dealerUp, dealerHole, dealerDraws, dealerTotal,
     dealerBlackjack: dealerTotal === 21 && dealerCards.length === 2,
   };
 }
@@ -221,6 +272,8 @@ export interface MoveView {
   first: boolean;
   /** Double is allowed now (first decision, and chips for twice the stake). */
   canDouble: boolean;
+  /** Classic: every seat's two starting cards, face up as in a casino (by seat). Absent in duplicate. */
+  tableCards?: [Card, Card][];
 }
 
 export interface Decision {
@@ -234,17 +287,22 @@ export interface Decision {
  * nearest one that is: a late double as a hit, a late surrender as a stand.
  */
 function* playSeat(seat: number, deal: Deal, handNo: number, stake: number, chips: number): Generator<MoveView, AgentHand, Decision> {
-  const cards = [...deal.dealt];
+  const cards = [...deal.start[seat]];
+  const pile = deal.draws[seat];
   const steps: PlayStep[] = [];
   let bet = stake;
-  let ptr = 3;
+  let ptr = 0;
   let surrendered = false;
   const natural = handTotal(cards).total === 21;
   while (!natural && stake > 0) {
     const first = steps.length === 0;
     const canDouble = first && chips >= stake * 2;
-    const { move, why } = yield { handNo, seat, cards: [...cards], dealerUp: deal.dealerUp, stake, first, canDouble };
-    const actual: Move = move === "double" && !canDouble ? "hit" : move === "surrender" && !first ? "stand" : move;
+    const view: MoveView = { handNo, seat, cards: [...cards], dealerUp: deal.dealerUp, stake, first, canDouble };
+    if (deal.mode === "classic") view.tableCards = deal.start.map((c) => [c[0], c[1]]);
+    const { move, why } = yield view;
+    let actual: Move = move === "double" && !canDouble ? "hit" : move === "surrender" && !first ? "stand" : move;
+    // A seat's run of the deck is never this short in practice; if it is, it stands.
+    if ((actual === "hit" || actual === "double") && ptr >= pile.length) actual = "stand";
     if (actual === "stand") {
       steps.push({ move: actual, why, totalAfter: handTotal(cards).total });
       break;
@@ -254,7 +312,7 @@ function* playSeat(seat: number, deal: Deal, handNo: number, stake: number, chip
       steps.push({ move: actual, why, totalAfter: handTotal(cards).total });
       break;
     }
-    const card = deal.deck[ptr++];
+    const card = pile[ptr++];
     cards.push(card);
     const totalAfter = handTotal(cards).total;
     steps.push({ move: actual, why, card, totalAfter });
@@ -279,7 +337,7 @@ function* playSeat(seat: number, deal: Deal, handNo: number, stake: number, chip
 
 function handResult(handNo: number, deal: Deal, agents: AgentHand[]): HandResult {
   const { dealt, dealerUp, dealerHole, dealerDraws, dealerTotal } = deal;
-  return { handNo, dealt, dealerUp, dealerHole, dealerDraws, dealerTotal, agents };
+  return { handNo, dealt, ...(deal.mode === "classic" ? { mode: deal.mode } : {}), dealerUp, dealerHole, dealerDraws, dealerTotal, agents };
 }
 
 /** Play one hand with the built-in strategies, all at once. */
@@ -321,11 +379,12 @@ export function housePlayer(profile: AgentProfile, random: () => number): Player
 /**
  * Play one hand with `players`, one per seat. The deck is shuffled before
  * anyone is asked, so nothing a player does can change the cards. Every seat
- * bets first, then all seats play their own copies of the deck at the same time.
+ * bets first, then all seats play at the same time: their own copies of one
+ * deck (duplicate), or their own cards from it (classic).
  */
-export async function playHandWith(handNo: number, chips: number[], random: () => number, tableTag: string, players: Player[]): Promise<HandResult> {
+export async function playHandWith(handNo: number, chips: number[], random: () => number, tableTag: string, players: Player[], mode: DealMode = "duplicate"): Promise<HandResult> {
   if (players.length !== AGENTS.length) throw new Error(`a table needs ${AGENTS.length} players`);
-  const deal = dealHand(handNo, random, tableTag);
+  const deal = dealHand(handNo, random, tableTag, mode);
   const stakes = await Promise.all(
     players.map(async (p, seat) => legalStake(Number(await p.bet({ handNo, seat, chips: [...chips] })), chips[seat])),
   );

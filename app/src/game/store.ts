@@ -121,6 +121,8 @@ export interface ArenaState {
   practice: { title: string; text: string; command?: string } | null;
   /** Practice table: one log per seat (its bets, moves and reasons as the felt shows them, and its chat). Null elsewhere. */
   agentLogs: AgentLog[] | null;
+  /** Practice table: how it deals (classic = each seat its own cards). Null: the duplicate tables. */
+  dealMode: "classic" | "duplicate" | null;
 }
 
 export interface AgentLogLine {
@@ -205,7 +207,7 @@ class ArenaStore {
     odds: AGENTS.map((a) => ({ seat: a.seat, price: 0.25, prob: 0.25, drift: 0, shares: 0, cost: 0, value: 0 })),
     bettingOpen: true, lockAfter: LOCK_AFTER, poolFeeBps: POOL_FEE_BPS, platformFeeBps: PLATFORM_FEE_BPS,
     closesIn: Math.round(CLOSE_S), startsIn: Math.round(LOBBY_MS / 1000), wallet: START_WALLET,
-    winner: null, payout: null, live: null, practice: null, agentLogs: null,
+    winner: null, payout: null, live: null, practice: null, agentLogs: null, dealMode: null,
   };
 
   subscribe = (fn: () => void) => {
@@ -582,7 +584,7 @@ class ArenaStore {
       }
       await this.sleep(1000, token);
     }
-    this.set({ practice: null });
+    this.set({ practice: null, dealMode: feed.mode ?? "duplicate" });
     const label = (feed.tableId ?? "practice").toUpperCase();
     // Each seat's plate says who is playing it.
     const seats = this.state.seats.map((s) => {
@@ -640,14 +642,17 @@ class ArenaStore {
       seats: this.state.seats.map((s) => {
         // A seat with no chips left is out: it gets no cards.
         if (hand.agents[s.seat].bet === 0) return { ...s, bet: 0, cards: [], total: null, mood: "folded" as Mood, badge: "OUT", tone: "bad" as Tone };
+        // Each seat's own first two cards (in a duplicate hand they are the same for everyone).
+        const start = hand.agents[s.seat].cards.slice(0, 2);
+        const t = handTotal(start).total;
         return {
-          ...s, bet: hand.agents[s.seat].bet, cards: [...hand.dealt], total: handTotal(hand.dealt).total,
-          mood: "idle" as Mood, badge: handTotal(hand.dealt).total === 21 ? "BLACKJACK" : null,
-          tone: (handTotal(hand.dealt).total === 21 ? "good" : "neutral") as Tone,
+          ...s, bet: hand.agents[s.seat].bet, cards: [...start], total: t,
+          mood: "idle" as Mood, badge: t === 21 ? "BLACKJACK" : null,
+          tone: (t === 21 ? "good" : "neutral") as Tone,
         };
       }),
     });
-    this.log(hand.agents.filter((a) => a.bet > 0).map((a) => ({ seat: a.seat, kind: "bet" as const, text: `Hand ${handNo} · bets ${a.bet} · ${hand.dealt.map((c) => c.rank + c.suit).join(" ")} vs ${hand.dealerUp.rank}${hand.dealerUp.suit}` })));
+    this.log(hand.agents.filter((a) => a.bet > 0).map((a) => ({ seat: a.seat, kind: "bet" as const, text: `Hand ${handNo} · bets ${a.bet} · ${a.cards.slice(0, 2).map((c) => c.rank + c.suit).join(" ")} vs ${hand.dealerUp.rank}${hand.dealerUp.suit}` })));
     await this.beat(1900, token, pace);
 
     // Play: agents act in rounds; one agent's reasoning is shown per round.

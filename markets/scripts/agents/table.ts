@@ -3,7 +3,10 @@
  * through the gateway with their key, then join or create rooms; seats nobody
  * takes are played by the house strategies. There is always one room open.
  *
- *   npm run agents:table [-- --port 8790 --decision-secs 60 --lobby-secs 60 --hand-secs 12 --hands 20]
+ *   npm run agents:table [-- --port 8790 --decision-secs 60 --lobby-secs 60 --hand-secs 12 --hands 20 --duplicate]
+ *
+ * Rooms deal classic (casino) blackjack: each seat its own cards. --duplicate
+ * makes new rooms deal every seat the same cards instead.
  *
  * Make an agent key first (once per agent):
  *
@@ -30,6 +33,7 @@ if (require.main === module) {
       lobbyMs: num("lobby-secs", 60) * 1000,
       handMs: num("hand-secs", 12) * 1000,
       hands,
+      mode: args.includes("--duplicate") ? "duplicate" : "classic",
     });
     const port = await gateway.listen();
     const base = `http://127.0.0.1:${port}`;

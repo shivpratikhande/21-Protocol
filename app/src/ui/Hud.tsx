@@ -188,7 +188,7 @@ export function Hud({ state, selected, onSelect }: HudProps) {
               `Table #${tableLabel}`
             )}
             {tableLabel === "—" ? "" : " · "}
-            {live ? `Live on Solana ${live.cluster}` : "Duplicate Blackjack"}
+            {live ? `Live on Solana ${live.cluster}` : state.dealMode === "classic" ? "Blackjack" : "Duplicate Blackjack"}
           </span>
         </div>
         <div className="status">
