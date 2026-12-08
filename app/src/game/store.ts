@@ -13,7 +13,7 @@ import type { LiveFeed, LiveTable } from "../live/feed";
 import type { LiveMarkets, Receipt } from "../live/markets";
 import type { WalletKind } from "../live/wallet";
 import { AgentHand, AGENTS, Card, HandResult, handTotal, HANDS_PER_GAME, playHand, ranking, rng, STARTING_CHIPS } from "./blackjack";
-import { buy, BuyQuote, Pool, priceOf, quoteBuy, quoteSell, seedPool, sell, setPrice, touch, winChances } from "./pools";
+import { buy, BuyQuote, FEE, Pool, priceOf, quoteBuy, quoteSell, seedPool, sell, setPrice, touch, winChances } from "./pools";
 
 export type { Receipt } from "../live/markets";
 
@@ -76,6 +76,19 @@ export interface LiveView {
   /** Winning shares this wallet can redeem now, and what its claim has paid. */
   claimable: number;
   claimed: number | null;
+  /** A table with paid seats that is still waiting for its agents. */
+  seating: { taken: number; total: number; fee: number; prize: number; closesIn: number } | null;
+  /**
+   * The seat prize of a table with paid seats: what the winner's owner takes, who
+   * that is once the table is over, and the prize transaction once it is sent.
+   */
+  prize: { amount: number; owner: string | null; signature: string | null; refunded: boolean } | null;
+}
+
+/** A bet as the slip shows it before it is placed. `stake` is everything the bettor pays. */
+export interface SlipQuote extends BuyQuote {
+  /** The arena's own fee, taken out of the stake (the pool's fee is `fee`). */
+  platformFee: number;
 }
 
 export interface ArenaState {
@@ -89,7 +102,12 @@ export interface ArenaState {
   caption: { seat: number; text: string } | null;
   odds: OddsView[];
   bettingOpen: boolean;
-  /** Seconds until betting closes (the moment the final hand is dealt). */
+  /** Hands played while betting is open. After that bets are locked: no betting, no cashing out. */
+  lockAfter: number;
+  /** Pool fee and arena fee on a bet, in basis points of the stake. */
+  poolFeeBps: number;
+  platformFeeBps: number;
+  /** Seconds until betting locks. */
   closesIn: number;
   /** Seconds until the first hand, while the table is in the lobby. */
   startsIn: number;
@@ -119,7 +137,13 @@ const SLOT_MS = 11500 / SPEED;
 /** The result card stays readable even on a fast table. */
 const FINAL_MS = 9500 / Math.min(SPEED, 2);
 const SLOT_S = SLOT_MS / 1000;
-const CLOSE_S = LOBBY_MS / 1000 + (HANDS_PER_GAME - 1) * SLOT_S;
+/** The demo table follows the live one: betting locks after hand 10, and the arena takes 2% of a bet. */
+const LOCK_AFTER = 10;
+const PLATFORM_FEE_BPS = 200;
+const POOL_FEE_BPS = Math.round(FEE * 10_000);
+/** The lock comes this long before the first locked hand is dealt. */
+const LOCK_LEAD_MS = 3000 / SPEED;
+const CLOSE_S = (LOBBY_MS + LOCK_AFTER * SLOT_MS - LOCK_LEAD_MS) / 1000;
 const POOL_BUDGET = 400;
 const START_WALLET = 100;
 /** Typical chips won or lost per hand, by play style: bigger stakes swing more. */
@@ -163,7 +187,8 @@ class ArenaStore {
     tableNo: 41, tableLabel: "41", handNo: 0, phase: "lobby", seats: freshSeats(),
     dealer: { cards: [], holeHidden: true, total: null }, caption: null,
     odds: AGENTS.map((a) => ({ seat: a.seat, price: 0.25, prob: 0.25, drift: 0, shares: 0, cost: 0, value: 0 })),
-    bettingOpen: true, closesIn: Math.round(CLOSE_S), startsIn: Math.round(LOBBY_MS / 1000), wallet: START_WALLET,
+    bettingOpen: true, lockAfter: LOCK_AFTER, poolFeeBps: POOL_FEE_BPS, platformFeeBps: PLATFORM_FEE_BPS,
+    closesIn: Math.round(CLOSE_S), startsIn: Math.round(LOBBY_MS / 1000), wallet: START_WALLET,
     winner: null, payout: null, live: null, practice: null,
   };
 
@@ -184,11 +209,13 @@ class ArenaStore {
 
   // --- clock ------------------------------------------------------------------
 
+  /** Seconds until the demo table locks: the end of hand LOCK_AFTER's slot, less the lead. */
   private remaining(): number {
     const { phase, handNo } = this.state;
-    if (phase === "lobby") return Math.max(0, (this.lobbyEnd - now()) / 1000) + (HANDS_PER_GAME - 1) * SLOT_S;
-    if (phase === "final" || handNo >= HANDS_PER_GAME) return 0;
-    return (HANDS_PER_GAME - 1 - handNo) * SLOT_S + Math.max(0, (this.slotStart + SLOT_MS - now()) / 1000);
+    const lead = LOCK_LEAD_MS / 1000;
+    if (phase === "lobby") return Math.max(0, (this.lobbyEnd - now()) / 1000) + LOCK_AFTER * SLOT_S - lead;
+    if (phase === "final" || handNo > LOCK_AFTER) return 0;
+    return Math.max(0, (LOCK_AFTER - handNo) * SLOT_S + (this.slotStart + SLOT_MS - now()) / 1000 - lead);
   }
 
   private sleep(ms: number, token: Token): Promise<void> {
@@ -263,31 +290,34 @@ class ArenaStore {
 
   // --- viewer actions -----------------------------------------------------------
 
-  quote(seat: number, stake: number): BuyQuote | null {
+  quote(seat: number, stake: number): SlipQuote | null {
     if (!this.state.bettingOpen || !(stake > 0)) return null;
     if (this.markets) return this.markets.quote(seat, stake);
     if (!this.pools[seat]) return null;
     const copy = { ...this.pools[seat] };
     touch(copy, this.remaining());
-    return quoteBuy(copy, stake);
+    const platformFee = (stake * PLATFORM_FEE_BPS) / 10_000;
+    const q = quoteBuy(copy, stake - platformFee);
+    return { ...q, stake, platformFee, avgPrice: q.shares > 0 ? stake / q.shares : 0 };
   }
 
   async bet(seat: number, stake: number): Promise<Receipt> {
-    if (!this.state.bettingOpen) return { ok: false, message: "Betting is closed for this table" };
+    if (!this.state.bettingOpen) return { ok: false, message: "Bets are locked for this table" };
     if (!(stake > 0)) return { ok: false, message: "Enter a stake" };
     if (this.markets) return this.markets.bet(seat, stake);
     if (stake > this.wallet + 1e-9) return { ok: false, message: "Not enough balance" };
     this.syncPools();
-    const q = buy(this.pools[seat], stake);
+    // The arena's fee comes out of the stake; the rest goes to the pool.
+    const q = buy(this.pools[seat], stake - (stake * PLATFORM_FEE_BPS) / 10_000);
     this.wallet -= stake;
     this.positions[seat].shares += q.shares;
     this.positions[seat].cost += stake;
     this.publishOdds();
-    return { ok: true, message: `${q.shares.toFixed(2)} shares of ${AGENTS[seat].name} at ${(q.avgPrice * 100).toFixed(1)}¢` };
+    return { ok: true, message: `${q.shares.toFixed(2)} shares of ${AGENTS[seat].name} at ${((stake / q.shares) * 100).toFixed(1)}¢` };
   }
 
   async cashOut(seat: number): Promise<Receipt> {
-    if (!this.state.bettingOpen) return { ok: false, message: "Betting is closed: positions settle at the end" };
+    if (!this.state.bettingOpen) return { ok: false, message: "Bets are locked: positions settle at the end" };
     if (this.markets) return this.markets.cashOut(seat);
     const pos = this.positions[seat];
     if (pos.shares <= 0) return { ok: false, message: "No position to cash out" };
@@ -390,6 +420,7 @@ class ArenaStore {
     this.lobbyEnd = now() + lobbyMs;
     this.state = { ...this.state, winner: null, bettingOpen: true };
     this.set({
+      lockAfter: LOCK_AFTER, poolFeeBps: POOL_FEE_BPS, platformFeeBps: PLATFORM_FEE_BPS,
       tableNo: this.tableNo, tableLabel: label ?? String(this.tableNo), handNo: 0, phase: "lobby", seats: freshSeats(),
       dealer: { cards: [], holeHidden: true, total: null }, caption: null,
       payout: null, odds: this.oddsView(), wallet: this.wallet, closesIn: Math.ceil(this.remaining()),
@@ -404,12 +435,6 @@ class ArenaStore {
 
     for (let handNo = 1; handNo <= HANDS_PER_GAME; handNo++) {
       this.slotStart = now();
-      const lastHand = handNo === HANDS_PER_GAME;
-      if (lastHand) {
-        // Betting closes before the final hand's cards are visible.
-        this.syncPools();
-        this.set({ bettingOpen: false });
-      }
       const hand = playHand(handNo, chips, this.random, `t${this.tableNo}`);
       this.baseline = this.oddsView().map((o) => o.prob);
 
@@ -417,7 +442,17 @@ class ArenaStore {
       // The market reprices on the new chip counts.
       this.reprice(chips, HANDS_PER_GAME - handNo);
       this.publishOdds();
-      await this.sleep(Math.max(2000 / SPEED, this.slotStart + SLOT_MS - now()), token);
+      const rest = Math.max(2000 / SPEED, this.slotStart + SLOT_MS - now());
+      if (handNo !== LOCK_AFTER) {
+        await this.sleep(rest, token);
+        continue;
+      }
+      // Bets lock before any card of the next hand is visible; the odds freeze where they are.
+      await this.sleep(Math.max(0, rest - LOCK_LEAD_MS), token);
+      this.syncPools();
+      this.set({ bettingOpen: false });
+      this.publishOdds();
+      await this.sleep(Math.min(rest, LOCK_LEAD_MS), token);
     }
 
     await this.finishDemo(chips, token);
@@ -604,8 +639,9 @@ class ArenaStore {
     });
   }
 
-  private crown(chips: number[]) {
-    const winner = ranking(chips)[0];
+  /** `order` is the dealer's ranking: it settles a tie on chips, which this page cannot. */
+  private crown(chips: number[], order?: number[] | null) {
+    const winner = order?.[0] ?? ranking(chips)[0];
     this.state = { ...this.state, winner };
     this.set({
       phase: "final", caption: null, bettingOpen: false, closesIn: 0,
@@ -662,10 +698,21 @@ class ArenaStore {
           this.beginLiveTable(t);
         }
         this.feedTable = t;
+        // At a table with paid seats the agents carry their own names, and a
+        // seat nobody has paid for yet is shown as open.
+        const open = t?.status === "seating";
+        const labels = AGENTS.map((a) => {
+          const taken = t?.seats?.find((s) => s.seat === a.seat);
+          if (taken) return { name: taken.name, tagline: a.tagline };
+          return open ? { name: "Open Seat", tagline: "waiting for an agent" } : { name: a.name, tagline: a.tagline };
+        });
+        if (labels.some((l, i) => l.name !== this.state.seats[i].name || l.tagline !== this.state.seats[i].tagline)) {
+          this.seats((s) => labels[s.seat]);
+        }
       }
       if (t && fresh) {
         if (t.closesAt) markets.setClock(t.endTs - (t.closesAt - this.dealerClock) / 1000);
-        if (t.status !== "creating" && t.status !== "failed") void markets.openTable(t.tableId);
+        if (t.status !== "seating" && t.status !== "creating" && t.status !== "failed") void markets.openTable(t.tableId);
         while (seen < t.handCount) {
           const hand = t.hands[seen - t.handsFrom];
           if (!hand) break;
@@ -682,7 +729,10 @@ class ArenaStore {
           seen++;
         }
         // The table is over when its last hand has been watched to the end, or the dealer says so.
-        if (seen >= HANDS_PER_GAME && this.state.phase !== "final" && (watchedLast || t.ranking)) this.crown(chips);
+        // A tie on chips at the top waits for the dealer, who breaks it with a draw from the deck seed.
+        const order = ranking(chips);
+        const level = chips[order[0]] === chips[order[1]];
+        if (seen >= HANDS_PER_GAME && this.state.phase !== "final" && (t.ranking || (watchedLast && !level))) this.crown(chips, t.ranking);
       }
       this.publishLive();
       await this.sleep(700, token);
@@ -716,7 +766,9 @@ class ArenaStore {
     const { winner, handNo } = this.state;
     const now = this.dealerNow();
     const playing = t !== null && t.status === "live";
-    const bettingOpen = playing && markets.odds !== null && winner === null && handNo < HANDS_PER_GAME && now < t.closesAt - CLOSE_GUARD_MS;
+    // A dealer from before the early lock sends no `lockAfter`: its tables lock before the final hand.
+    const lockAfter = t?.lockAfter ?? HANDS_PER_GAME - 1;
+    const bettingOpen = playing && markets.odds !== null && winner === null && handNo <= lockAfter && now < t.closesAt - CLOSE_GUARD_MS;
     const odds = this.oddsView();
     const staked = odds.reduce((acc, o) => acc + o.cost, 0);
     const paid = winner === null ? 0 : (markets.claimed ?? markets.sharesOf(winner));
@@ -728,6 +780,7 @@ class ArenaStore {
     }
     this.set({
       odds, bettingOpen, wallet: markets.balance,
+      lockAfter, poolFeeBps: POOL_FEE_BPS, platformFeeBps: markets.fee?.bps ?? 0,
       closesIn: playing ? Math.max(0, Math.ceil((t.closesAt - now) / 1000)) : 0,
       startsIn: playing ? Math.max(0, Math.ceil((t.firstHandAt - now) / 1000)) : 0,
       payout: winner !== null && (staked > 0 || paid > 0) ? { staked, paid } : null,
@@ -745,6 +798,17 @@ class ArenaStore {
         resolved: markets.resolved,
         claimable: winner !== null && markets.resolved ? markets.sharesOf(winner) : 0,
         claimed: markets.claimed,
+        seating: t && t.status === "seating"
+          ? { taken: t.seats.length, total: t.seatsTotal, fee: t.seatFee, prize: t.prize?.places[0] ?? 0, closesIn: Math.max(0, Math.ceil((t.seatingUntil - now) / 1000)) }
+          : null,
+        prize: t && t.seatFee > 0 && t.prize
+          ? {
+              amount: t.prize.places[0] ?? 0,
+              owner: winner === null ? null : (t.seats.find((s) => s.seat === winner)?.owner ?? null),
+              signature: t.payout?.signature ?? null,
+              refunded: Boolean(t.refund),
+            }
+          : null,
       },
     });
   }

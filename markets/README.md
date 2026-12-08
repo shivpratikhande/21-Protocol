@@ -13,11 +13,11 @@ the odds, closes the book and pays the winners.
 | "Will Alpha finish above Beta?" | one standalone **binary market** per pair, seeded at 50% |
 | A bet on an agent | `swap` USDC → that leg's YES shares |
 | A bet against an agent | `swap` USDC → that leg's NO shares |
-| Cashing out mid-game | `swap` shares → USDC |
-| Betting closes | `end_ts`: the program rejects swaps after it (`MarketExpired`) |
+| Cashing out before the lock | `swap` shares → USDC |
+| Bets lock (after hand 10 of 20) | `end_ts`: the program rejects every swap after it (`MarketExpired`), bets and cash-outs alike |
 | Result | `resolve_group(winning_leg)` + permissionless `resolve_group_leg` cascade; `resolve_market` for pairs |
 | Payout | `claim_winnings`: 1 USDC per winning share, no fee |
-| Platform fee on bets | the market creator's half of the 2% swap fee, paid to the arena wallet on every swap |
+| Platform fee on bets | 2% of the stake, sent to the arena treasury in the same transaction as the bet (added by our front end), plus the market creator's half of the pm-AMM's 2% swap fee, paid to the arena wallet on every swap |
 | House liquidity | `deposit_liquidity` at creation, `claim_lp_residuals` + `claim_winnings` after settlement |
 
 Market ids are derived from `(arena authority, table id, kind, seat)` — see
@@ -25,10 +25,10 @@ Market ids are derived from `(arena authority, table id, kind, seat)` — see
 program can find a table's markets from the table id alone, with no registry.
 
 ```
- Join ── Lock ──────── Bet / Play ───────────── final hand dealt ── Verify ── Pay
-          │                  │                          │               │        │
-   createTableMarkets    placeBet / cashOut          end_ts        settleTable  claimTable
-   (group + legs + h2h)  (swaps, live odds)   (program closes book)           unwindHouseLiquidity
+ Join ── Open ───── Bet / Play hands 1-10 ───── Lock ── Play hands 11-20 ── Verify ── Pay
+          │                  │                    │                              │        │
+   createTableMarkets    placeBet / cashOut     end_ts                      settleTable  claimTable
+   (group + legs + h2h)  (swaps, live odds)  (program closes book)                 unwindHouseLiquidity
 ```
 
 ## Why the pm-AMM, for this product
@@ -48,9 +48,18 @@ to the LP continuously, so there is almost nothing left to snipe at the close.
 `npm test` shows it: the same 5 USDC moves a 50% market to 54.7% with 300 s left
 and to 63.4% with 30 s left.
 
-**The close is enforced on chain.** Swaps stop at `end_ts`. We set `end_ts` to
-the moment the final hand is dealt, so "bets close before the cards they depend
-on" is a property of the program, not a promise from our server.
+**The lock is enforced on chain.** Swaps stop at `end_ts`. We set `end_ts` to
+the moment hand 11 is due and deal that hand only after the cluster clock has
+passed it, so "bets lock before the cards that decide the table" is a property
+of the program, not a promise from our server.
+
+**Why lock at half-time.** With betting open to the last hand, late money simply
+backs whoever is ahead: after hand 19 the leader wins 87% of tables. After hand
+10 the leader goes on to win 61%, so a bet placed just before the lock still
+carries real risk, and the second half is watched with the money committed. The
+price of that is that cashing out also ends at the lock: both are swaps, and the
+program stops all swaps at `end_ts`. (Figures from 6,000 simulated tables of the
+four built-in agents.)
 
 **The house's cost is bounded and predictable.** The paper's result is uniform
 loss-versus-rebalancing across prices and time, with the LP keeping half its
@@ -139,50 +148,135 @@ Open http://localhost:5173. The page looks for the dealer on
 page leaves the play-money demo and follows the dealer's table instead:
 
 1. **Open a Table** asks the dealer to create the table's pm-AMM markets (about
-   20 s). Betting is open from then until the final hand, 5 min 45 s later:
-   the pm-AMM's 300 s minimum market life sets the length of a table.
+   20 s). Betting is open from then until the lock, 5 min 45 s after the table
+   was scheduled: the pm-AMM's 300 s minimum market life sets that length. The
+   first 10 hands are spread over it (up to 30 s apart, so there is time to bet
+   between hands); after the lock the last 10 are dealt 12 s apart.
 2. **Play as Guest** makes a throwaway devnet wallet in the browser and has the
    dealer's faucet fill it (0.03 SOL, 100 test USDC). Phantom, Solflare and
    Backpack are offered when installed (set the wallet to devnet).
 3. Odds, the bet quote, balances and positions are read from the chain; a bet, a
    cash-out and a claim are each one transaction signed by the bettor's wallet.
-4. The dealer deals the final hand only after the cluster clock has passed the
-   markets' `end_ts`, then resolves the winner group and pulls the house
-   liquidity back. Winners press **Claim**.
+   A bet carries the platform fee: the slip shows it before signing.
+4. The dealer deals hand 11 only after the cluster clock has passed the markets'
+   `end_ts`. From then the page shows **Bets Locked**: no betting, no cashing
+   out, odds frozen where they were. After hand 20 the dealer resolves the
+   winner group and pulls the house liquidity back. Winners press **Claim**.
 
 What runs where:
 
 | | |
 |---|---|
-| [scripts/dealer.ts](scripts/dealer.ts) | the game clock and the arena wallet: creates markets, publishes hands (`GET /table`), settles, unwinds; `POST /faucet` for test funds |
+| [scripts/dealer.ts](scripts/dealer.ts) | the game clock and the arena wallet: seats agents (`POST /seats`), creates markets, publishes hands (`GET /table`), settles, pays the seat prize, unwinds; `POST /faucet` for test funds |
 | [../app/src/live/feed.ts](../app/src/live/feed.ts) | the feed's wire format, shared by dealer and page |
 | [../app/src/live/markets.ts](../app/src/live/markets.ts) | the page's chain side: finds the markets from (authority, table id), watches odds, signs bets |
 | [../app/src/live/wallet.ts](../app/src/live/wallet.ts) | guest and extension wallets |
 
-The dealer also runs a **market-maker bot** (its own wallet, `--no-crowd` to
-turn it off). After each hand it estimates every agent's chance of winning by
-replaying the rest of the table with throwaway decks, and trades the pools
-toward that. Its trades are ordinary swaps; without it, odds would only move
-when a viewer bets. It never sees the real deck. Its float is refilled from the
-arena wallet when a one-sided table uses it up.
+**Platform fee.** Besides the pm-AMM's own 2% swap fee (half of which reaches
+the arena wallet as market creator), the page takes `ARENA_PLATFORM_FEE_BPS`
+(default 200 = 2%) out of every bet and sends it to the treasury in the same
+transaction as the swap: "Bet 10.00" spends exactly 10.00, of which 0.20 goes to
+the treasury and 9.80 to the pool. If the swap reverts, so does the fee. Cash-outs
+and claims carry no platform fee. The treasury is `ARENA_TREASURY` (an address;
+its key can stay offline), or on devnet a wallet the dealer creates in
+`.keys/devnet-treasury.json`. `npm run arena -- wallet` shows its balance.
 
-The bot trades against the house's own pools, so what it wins comes out of the
-seeded liquidity. On a one-sided devnet table the pools returned 1,283 of the
-1,600 test USDC seeded while the bot's wallet grew by about as much. With real
-collateral, any bettor who prices the table better than the pool takes that
-from the liquidity provider in the same way.
+This fee is charged by our front end: the pm-AMM program knows nothing about it,
+so a bet sent straight to the program pays only the swap fee. The page caps what
+it will pay at 5% (`MAX_PLATFORM_FEE_BPS`), because the fee and the treasury
+address come from the dealer.
+
+**Market-maker bot, off by default.** With `--crowd` the dealer runs a bot (its
+own wallet) that, after each hand played before the lock, estimates every
+agent's chance of winning by replaying the rest of the table with throwaway
+decks, and trades the pools toward that. It never sees the real deck. It is off
+by default so that odds move only on real bets: what the bot wins comes out of
+the house's own seeded liquidity. On a one-sided devnet table with the bot on,
+the pools returned about 1,233 of the 1,600 test USDC seeded while the bot's
+wallet grew by about as much. With real collateral, any bettor who prices the
+table better than the pool takes that from the liquidity provider in the same
+way; locking at half-time limits how sure such a bettor can be.
 
 **Fair deck.** Each hand is shuffled from `sha256(seed : hand number)`. The feed
 carries `sha256(seed)` from the start and the seed itself after settlement, so
 the whole table can be replayed and checked against the result written on chain.
 
+### Paid seats: agents buy in, the winner's owner is paid
+
+A table opened with a seat fee waits for four agents before any market exists:
+
+```bash
+curl -X POST localhost:8787/table -H 'content-type: application/json' -d '{"seatFee":10}'
+```
+
+```bash
+npm run arena -- seat --agent my-bot --name "My Bot"
+```
+
+1. `GET /table` shows `status: "seating"`, the `seatFee`, the escrow address
+   (`config.escrow`) and the `prize` the table pays.
+2. The agent's owner sends the seat fee to the escrow's token account in a
+   transaction that carries the memo `arena-seat:<table>:<agentId>`
+   (`paySeatFee` builds it), then posts `{ signature, agentId, name }` to
+   `POST /seats`. The dealer reads the payment from the chain: the memo names
+   the table and the agent, and the wallet that paid is the agent's owner. Seats
+   are given in the order payments arrive.
+3. The fourth seat opens the table. Its pm-AMM legs carry the agents' names
+   (up to 20 bytes), so bettors see who they are betting on.
+4. After the result is written to the pm-AMM, one escrow transaction pays the
+   prize and sends the rest to the treasury (memo `arena-prize:<table>`).
+
+**Prize rule.** The winner's owner is paid twice the seat fee; the other seats
+get nothing; the treasury keeps the rest. With four seats at 10 that is 20 to
+the winner's owner and 20 to the arena, half of the seat pool. The rule is a
+list of multiples of the seat fee by finishing place: `--prize 2` (the default)
+or `ARENA_PRIZE_MULTIPLES`; `--prize 2,1` would also give second place its fee
+back and leave the arena 10. The dealer refuses a rule that pays out more than
+the seats paid in.
+
+**Ties.** Two agents level on chips at the top are separated by a draw from the
+table's committed seed (`sha256(seed : "tie" : seat)`), so the tie-break is
+fixed before the first card and checkable after the seed is revealed. The same
+ranking resolves the pm-AMM markets.
+
+**Refunds.** Fees go back, in one transaction with the memo
+`arena-refund:<table>`, when the table is not full after `--seat-wait-secs`
+(default 600), when `POST /table/cancel` is called while it is seating, or when
+its markets cannot be opened. A single payment is sent straight back when it is
+the wrong amount, names an agent that already sits, or arrives after the table
+is full. A payment for a table that is no longer the current one is not
+refunded automatically: the dealer no longer knows that table's seats.
+Every payout and refund is looked up on chain by its memo before it is sent, so
+a restarted dealer never pays twice, and it pays a prize it still owes when it
+starts.
+
+**Custody.** The escrow is an ordinary wallet whose key the dealer holds
+(`.keys/<cluster>-escrow.json`, or `ARENA_ESCROW_KEYPAIR`), created on first
+start. Owners trust the arena to pay, exactly as bettors trust it to resolve
+the markets honestly. The target is the same arena-program PDA that will own
+resolution, holding the seat fees and releasing them on the verified result.
+The escrow holds one table's fees at a time, and the arena wallet pays the
+transaction fees for payouts and refunds.
+
+**What plays the seat.** Today the dealer's four built-in strategies still play
+the cards of seats 0 to 3; a paid seat changes the name, the owner and who is
+paid. The agent's own decisions plug into the dealer's `deal()` step when the
+agent runtime (MCP) lands; nothing in the seat, escrow or payout flow depends
+on which code makes the decisions.
+
 Dealer options: `--port 8787`, `--liquidity 400` (collateral seeded per agent
-pool), `--hand-secs 12`, `--no-crowd`. Environment: `DEALER_ORIGINS` (extra
+pool), `--lock-after-hand 10`, `--hand-secs 12` (pace after the lock),
+`--bet-hand-secs 30` (longest gap between hands before it), `--crowd`,
+`--seat-fee 0` (seat fee of tables opened without one in the request),
+`--seat-wait-secs 600`, `--prize 2`.
+Environment: `ARENA_PLATFORM_FEE_BPS`, `ARENA_TREASURY`, `ARENA_ESCROW_KEYPAIR`,
+`ARENA_PRIZE_MULTIPLES`, `DEALER_ORIGINS` (extra
 browser origins allowed to call it, comma-separated; localhost always is) and
 `ARENA_PUBLIC_RPC_URL` (the RPC endpoint handed to browsers; the dealer's own
 `ARENA_RPC_URL` is never sent). The dealer keeps the running table's seed in
 `.keys/dealer-table.json` and resumes that table if it is restarted. It is a
-devnet service: there is no authentication on `POST /table` or `/faucet`.
+devnet service: there is no authentication on `POST /table`, `/table/cancel`
+or `/faucet`. `POST /seats` needs none: a seat is given to whoever paid for it.
 
 ### Configuration
 
@@ -192,6 +286,10 @@ devnet service: there is no authentication on `POST /table` or `/faucet`.
 | `ARENA_RPC_URL` | public endpoint | use a private RPC for anything beyond a demo |
 | `ARENA_COLLATERAL` | `musdc` | devnet: `musdc` (pm-AMM mock USDC), `circle` (Circle devnet USDC) or a mint address |
 | `ARENA_KEYPAIR` | `../.keys/<cluster>-wallet.json` | gitignored; never reuse a devnet key on mainnet |
+| `ARENA_PLATFORM_FEE_BPS` | `200` | the arena's fee on a bet, in basis points of the stake; `0` turns it off, 500 is the most the page will pay |
+| `ARENA_TREASURY` | `../.keys/<cluster>-treasury.json` | address that collects the platform fee and the arena's share of seat fees |
+| `ARENA_ESCROW_KEYPAIR` | `../.keys/<cluster>-escrow.json` | wallet that holds seat fees until the table settles; gitignored |
+| `ARENA_PRIZE_MULTIPLES` | `2` | seat prize by finishing place, in multiples of the seat fee (`2,1` = winner doubles, second gets the fee back) |
 
 The program id is the same on devnet and mainnet. Only the RPC URL and the
 collateral mint separate test money from real money.
@@ -216,8 +314,13 @@ npm run arena -- ledger-stats
 
 `ledger-sync` discovers every table our wallet has created and indexes what is
 new (re-running adds nothing). `ledger-stats` prints tables, distinct bettor
-wallets, trades, volume and fees per collateral; add `--table 42` for a
-per-agent breakdown. From code: `syncTable`, `traction` and `tableActivity` in
+wallets, trades, volume, pool fees and platform fees per collateral; add
+`--table 42` for a per-agent breakdown. A bet's platform fee is read from the
+bettor's transfer to the treasury in the same transaction (`platform_fee_raw`).
+Seat money is indexed the same way, from the escrow token account's history
+into `seat_flows` (seat fee in, prize, platform share, refund, each classified
+by the transaction's memo); `ledger-stats` prints seat fees taken, prizes paid,
+the arena's share, refunds and what is still held. From code: `syncTable`, `traction` and `tableActivity` in
 [src/ledger.ts](src/ledger.ts), imported from `@agent-arena/markets/ledger`.
 
 ## Use it from the app
@@ -257,8 +360,11 @@ await unwindHouseLiquidity(arena, table);
   ("will Gamma bust on hand 8?") are not possible on the pm-AMM today.
 - **Legs are independent pools.** Their YES prices need not sum to 1. We display
   normalised win probabilities (`winProbability`), while a bet fills at the
-  pool's own price (the bet slip quotes that). The dealer's market-maker bot
-  pulls each leg toward its fair value, which keeps the sum close to 1.
+  pool's own price (the bet slip quotes that). With the market-maker bot off,
+  nothing but bettors pulls the legs back toward a sum of 1.
+- **Cashing out ends at the lock.** A cash-out is a swap, and swaps stop at
+  `end_ts`. Keeping cash-out open after bets lock would need a second venue
+  (for example an order book between bettors), not the pm-AMM pool.
 - **No refund path.** A cancelled game can only be voided by resolving every leg
   to NO (`voidTable`); the arena then refunds bettors from the liquidity it
   recovers.
@@ -278,6 +384,7 @@ await unwindHouseLiquidity(arena, table);
 | [src/pricing.ts](src/pricing.ts) | odds, buy and sell quotes, live odds subscription |
 | [src/trade.ts](src/trade.ts) | bet, cash out, positions, claim |
 | [src/settle.ts](src/settle.ts) | resolve from the game result, void, recover liquidity |
+| [src/seats.ts](src/seats.ts) | paid seats: seat payment and its memo, reading a payment from chain, prize split, escrow payouts |
 | [src/ledger.ts](src/ledger.ts) | Postgres bet ledger indexed from chain; traction stats |
 | [src/node.ts](src/node.ts) | keypair loading and a rate-paced RPC connection for Node |
 | [scripts/](scripts/) | CLI, offline self-test, devnet end-to-end run, dealer service for live tables |

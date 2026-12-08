@@ -5,17 +5,27 @@
  */
 import { PublicKey } from "@solana/web3.js";
 import { estimateSwapOutput, priceFromReserves } from "@pm-amm/sdk";
+import { ranking } from "../../app/src/game/blackjack";
 import {
   arenaMarketId,
+  cleanAgentName,
+  hasMemo,
+  parsePrizeMultiples,
+  prizeSplit,
+  refundMemo,
+  seatMemo,
   groupName,
   headToHeadIndex,
   headToHeadName,
   legName,
   MarketSnapshot,
   MAX_AGENT_NAME_BYTES,
+  MAX_PLATFORM_FEE_BPS,
   MAX_TABLE_ID_BYTES,
+  platformFeeOf,
   quoteBuy,
   quoteSell,
+  USDC_UNIT,
 } from "../src";
 
 let failed = 0;
@@ -110,6 +120,52 @@ for (const [z, label] of [[-0.6745, "25% leg"], [0, "50/50"], [1.2, "88% favouri
   check("longest group name fits", len(groupName(table)) <= 64, `${len(groupName(table))} bytes`);
   check("longest leg name fits", len(legName(agent, table)) <= 64, `${len(legName(agent, table))} bytes`);
   check("longest head-to-head name fits", len(headToHeadName(agent, agent, table)) <= 64, `${len(headToHeadName(agent, agent, table))} bytes`);
+}
+
+// --- platform fee (taken out of the stake, capped) ----------------------------
+{
+  const throws = (fn: () => unknown) => {
+    try {
+      fn();
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  check("platform fee: 2% of a 10 USDC bet is 0.20", platformFeeOf(10 * USDC_UNIT, 200) === 200_000);
+  check("platform fee: rounds down, never up", platformFeeOf(1_234_567, 200) === 24_691);
+  check("platform fee: 0 bps takes nothing", platformFeeOf(10 * USDC_UNIT, 0) === 0);
+  check("platform fee: the cap itself is allowed", platformFeeOf(10 * USDC_UNIT, MAX_PLATFORM_FEE_BPS) === 500_000);
+  check("platform fee: above the cap is refused", throws(() => platformFeeOf(10 * USDC_UNIT, MAX_PLATFORM_FEE_BPS + 1)));
+  check("platform fee: a negative or fractional rate is refused", throws(() => platformFeeOf(1, -1)) && throws(() => platformFeeOf(1, 1.5)));
+}
+
+// --- paid seats: prize split, names, memos, ties --------------------------------
+{
+  const throws = (fn: () => unknown) => {
+    try {
+      fn();
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  const fee = 10 * USDC_UNIT;
+  const two = prizeSplit(fee, 4);
+  check("seat prize: the winner's owner gets twice the seat fee", two.prizesRaw[0] === 20 * USDC_UNIT && two.prizesRaw.slice(1).every((p) => p === 0));
+  check("seat prize: the arena keeps the rest of the seat fees", two.platformRaw === 20 * USDC_UNIT && two.poolRaw === 40 * USDC_UNIT);
+  const refund2nd = prizeSplit(fee, 4, parsePrizeMultiples("2,1"));
+  check("seat prize: \"2,1\" also gives second place its fee back", refund2nd.prizesRaw[1] === fee && refund2nd.platformRaw === fee);
+  check("seat prize: prizes and the arena's share add up to the pool", [two, refund2nd].every((s) => s.prizesRaw.reduce((a, b) => a + b, 0) + s.platformRaw === s.poolRaw));
+  check("seat prize: paying out more than was paid in is refused", throws(() => prizeSplit(fee, 4, [3, 2])));
+  check("seat prize: a negative prize is refused", throws(() => parsePrizeMultiples("2,-1")));
+  check("agent name: trimmed and single-spaced", cleanAgentName("  Deep   Blue ") === "Deep Blue");
+  check("agent name: too long or odd characters are refused", throws(() => cleanAgentName("x".repeat(21))) && throws(() => cleanAgentName("bad:name")) && throws(() => cleanAgentName("")));
+  check("memo: found among several, by exact text", hasMemo("[20] arena-prize:t123abc; [4] note", "arena-prize:t123abc"));
+  check("memo: a longer memo is not mistaken for a shorter one", !hasMemo(`[40] ${refundMemo("t1", "5abcDEF")}`, refundMemo("t1")) && !hasMemo(null, seatMemo("t1", "a")));
+  check("tie: without a draw the lower seat comes first", ranking([900, 1000, 1000, 800])[0] === 1);
+  check("tie: the draw decides between seats level on chips", ranking([900, 1000, 1000, 800], (seat) => -seat)[0] === 2);
+  check("tie: the draw never overrides chips", ranking([900, 1000, 1001, 800], (seat) => seat)[0] === 2);
 }
 
 console.log(failed ? `\n${failed} check(s) failed` : "\nall checks passed");

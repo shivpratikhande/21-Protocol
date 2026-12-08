@@ -14,11 +14,13 @@
  */
 import type { BorshInstructionCoder } from "@anchor-lang/core";
 import { decodeName, SWAP_FEE_BPS } from "@pm-amm/sdk";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { ParsedTransactionWithMeta, PublicKey } from "@solana/web3.js";
 import { Pool } from "pg";
 import { Arena } from "./client";
 import { USDC_UNIT } from "./config";
 import { arenaMarketId } from "./ids";
+import { escrowTransfers, memosOf } from "./seats";
 import { fetchTableAccounts, fetchTableMarkets, TableMarkets } from "./tableMarkets";
 
 export interface Ledger {
@@ -87,6 +89,7 @@ create table if not exists ${LEDGER_SCHEMA}.trades (
 );
 create index if not exists trades_market_idx on ${LEDGER_SCHEMA}.trades (cluster, market);
 create index if not exists trades_wallet_idx on ${LEDGER_SCHEMA}.trades (cluster, wallet);
+alter table ${LEDGER_SCHEMA}.trades add column if not exists platform_fee_raw bigint not null default 0;
 
 comment on column ${LEDGER_SCHEMA}.trades.usdc_raw is
   'USDC that crossed the pool, 6 decimals: the stake for a bet, the gross proceeds for a cash-out, the payout for a claim';
@@ -94,6 +97,34 @@ comment on column ${LEDGER_SCHEMA}.trades.shares_raw is
   'Outcome shares received (bet, convert) or sold (cash_out); 0 for a claim';
 comment on column ${LEDGER_SCHEMA}.trades.fee_raw is
   'pm-AMM 2% fee on the USDC leg; creator_fee_raw is the half paid to the arena';
+create table if not exists ${LEDGER_SCHEMA}.seat_flows (
+  cluster         text    not null,
+  signature       text    not null,
+  ix_index        integer not null,
+  escrow          text    not null,
+  collateral_mint text    not null,
+  table_id        text    not null,
+  kind            text    not null check (kind in ('seat', 'prize', 'platform', 'refund')),
+  wallet          text    not null,
+  agent_id        text,
+  amount_raw      bigint  not null,
+  slot            bigint  not null,
+  block_time      timestamptz,
+  primary key (cluster, signature, ix_index)
+);
+create index if not exists seat_flows_table_idx on ${LEDGER_SCHEMA}.seat_flows (cluster, table_id);
+
+create table if not exists ${LEDGER_SCHEMA}.escrows (
+  cluster         text not null,
+  escrow_account  text not null,
+  last_signature  text,
+  primary key (cluster, escrow_account)
+);
+
+comment on table ${LEDGER_SCHEMA}.seat_flows is
+  'Seat fees through the escrow wallet, read from its transactions and their memos: seat = fee paid in by an agent owner, prize = paid to an owner, platform = the arena share paid to the treasury, refund = fee sent back';
+comment on column ${LEDGER_SCHEMA}.trades.platform_fee_raw is
+  'Arena platform fee paid to the treasury in the same transaction as a bet; not part of usdc_raw';
 `;
 
 /** Create the schema and tables if they do not exist. Safe to run repeatedly. */
@@ -116,6 +147,8 @@ export interface LedgerRow {
   sharesRaw: bigint;
   feeRaw: bigint;
   creatorFeeRaw: bigint;
+  /** Arena platform fee sent to the treasury alongside a bet. */
+  platformFeeRaw: bigint;
   slot: number;
   blockTime: number | null;
 }
@@ -136,15 +169,36 @@ function tokenDelta(tx: ParsedTransactionWithMeta, account: PublicKey): bigint {
 }
 
 /**
+ * Collateral that `wallet` sent to the treasury with its own top-level token
+ * transfers in this transaction: the platform fee the watch page adds to a bet.
+ */
+function paidToTreasury(tx: ParsedTransactionWithMeta, wallet: string, treasuryAccount: string): bigint {
+  let total = 0n;
+  for (const ix of tx.transaction.message.instructions) {
+    if (!("parsed" in ix) || ix.program !== "spl-token") continue;
+    const parsed = ix.parsed as { type?: string; info?: Record<string, unknown> };
+    const info = parsed.info ?? {};
+    if (info.destination !== treasuryAccount || info.authority !== wallet) continue;
+    if (parsed.type === "transfer") total += BigInt(String(info.amount ?? "0"));
+    else if (parsed.type === "transferChecked") total += BigInt(String((info.tokenAmount as { amount?: string })?.amount ?? "0"));
+  }
+  return total;
+}
+
+/**
  * Extract ledger rows from one confirmed transaction: every pm-AMM swap or
  * claim that touches one of `markets`. Looks at top-level and inner (CPI)
  * instructions, so bets routed through another program are counted too.
+ *
+ * With `treasury`, a transfer of collateral from the bettor to the treasury in
+ * the same transaction is recorded as the platform fee of the first bet in it.
  */
 export function parseLedgerRows(
   arena: Arena,
   signature: string,
   tx: ParsedTransactionWithMeta,
   markets: Set<string>,
+  treasury?: PublicKey,
 ): LedgerRow[] {
   if (!tx.meta || tx.meta.err) return [];
   const rows: LedgerRow[] = [];
@@ -155,7 +209,7 @@ export function parseLedgerRows(
     if (!p.accounts || p.data === undefined || !p.programId.equals(arena.pm.programId)) return;
     const decoded = coder.decode(p.data, "base58");
     if (!decoded) return;
-    const base = { signature, ixIndex, slot: tx.slot, blockTime: tx.blockTime ?? null };
+    const base = { signature, ixIndex, slot: tx.slot, blockTime: tx.blockTime ?? null, platformFeeRaw: 0n };
 
     if (decoded.name === "swap") {
       const market = p.accounts[SWAP.market].toBase58();
@@ -215,6 +269,11 @@ export function parseLedgerRows(
   for (const inner of tx.meta.innerInstructions ?? []) {
     inner.instructions.forEach((ix, j) => visit(ix, (inner.index + 1) * 1000 + j));
   }
+  const bet = rows.find((r) => r.action === "bet");
+  if (bet && treasury) {
+    const account = getAssociatedTokenAddressSync(arena.config.collateralMint, treasury, true).toBase58();
+    bet.platformFeeRaw = paidToTreasury(tx, bet.wallet, account);
+  }
   return rows;
 }
 
@@ -231,7 +290,7 @@ export interface SyncReport {
  * (taken from chain state), then index every transaction since the last sync.
  * Idempotent: rows are keyed by (signature, instruction index).
  */
-export async function syncTable(ledger: Ledger, arena: Arena, table: TableMarkets): Promise<SyncReport> {
+export async function syncTable(ledger: Ledger, arena: Arena, table: TableMarkets, treasury?: PublicKey): Promise<SyncReport> {
   const { pool } = ledger;
   const { cluster } = arena.config;
   const authority = table.authority.toBase58();
@@ -284,14 +343,14 @@ export async function syncTable(ledger: Ledger, arena: Arena, table: TableMarket
       const tx = await arena.connection.getParsedTransaction(signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
       if (!tx) throw new Error(`transaction ${signature} not available from the RPC yet; re-run the sync`);
       report.transactionsRead++;
-      for (const r of parseLedgerRows(arena, signature, tx, marketSet)) {
+      for (const r of parseLedgerRows(arena, signature, tx, marketSet, treasury)) {
         const res = await pool.query(
           `insert into ${LEDGER_SCHEMA}.trades
-             (cluster, signature, ix_index, market, wallet, action, side, usdc_raw, shares_raw, fee_raw, creator_fee_raw, is_house, slot, block_time)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, to_timestamp($14))
+             (cluster, signature, ix_index, market, wallet, action, side, usdc_raw, shares_raw, fee_raw, creator_fee_raw, platform_fee_raw, is_house, slot, block_time)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, to_timestamp($15))
            on conflict do nothing`,
           [cluster, r.signature, r.ixIndex, r.market, r.wallet, r.action, r.side, r.usdcRaw.toString(), r.sharesRaw.toString(),
-           r.feeRaw.toString(), r.creatorFeeRaw.toString(), r.wallet === authority, r.slot, r.blockTime],
+           r.feeRaw.toString(), r.creatorFeeRaw.toString(), r.platformFeeRaw.toString(), r.wallet === authority, r.slot, r.blockTime],
         );
         report.rowsAdded += res.rowCount ?? 0;
       }
@@ -324,10 +383,104 @@ export async function discoverTables(arena: Arena, authority: PublicKey): Promis
 }
 
 /** Sync every table of an authority. Returns one report per table. */
-export async function syncAllTables(ledger: Ledger, arena: Arena, authority: PublicKey): Promise<SyncReport[]> {
+export async function syncAllTables(ledger: Ledger, arena: Arena, authority: PublicKey, treasury?: PublicKey): Promise<SyncReport[]> {
   const reports: SyncReport[] = [];
-  for (const table of await discoverTables(arena, authority)) reports.push(await syncTable(ledger, arena, table));
+  for (const table of await discoverTables(arena, authority)) reports.push(await syncTable(ledger, arena, table, treasury));
   return reports;
+}
+
+// --- seat fees and prizes -----------------------------------------------------------
+
+/**
+ * Index the escrow wallet's history: seat fees in, prizes, the arena's share and
+ * refunds out. Each escrow transaction names its table in a memo
+ * (markets/src/seats.ts), so this needs nothing but the chain. Idempotent.
+ */
+export async function syncSeats(ledger: Ledger, arena: Arena, escrow: PublicKey, treasury?: PublicKey): Promise<{ transactionsRead: number; rowsAdded: number }> {
+  const { pool } = ledger;
+  const { cluster, collateralMint } = arena.config;
+  const account = getAssociatedTokenAddressSync(collateralMint, escrow, true);
+  const { rows } = await pool.query(
+    `insert into ${LEDGER_SCHEMA}.escrows (cluster, escrow_account) values ($1, $2)
+     on conflict (cluster, escrow_account) do update set cluster = excluded.cluster
+     returning last_signature`,
+    [cluster, account.toBase58()],
+  );
+  const cursor: string | undefined = rows[0]?.last_signature ?? undefined;
+  const signatures: string[] = [];
+  for (let before: string | undefined; ; ) {
+    const page = await arena.connection.getSignaturesForAddress(account, { before, until: cursor, limit: 1000 }, "confirmed");
+    for (const s of page) if (!s.err) signatures.push(s.signature);
+    if (page.length < 1000) break;
+    before = page[page.length - 1].signature;
+  }
+  const report = { transactionsRead: 0, rowsAdded: 0 };
+  if (!signatures.length) return report;
+
+  for (const signature of signatures.reverse()) {
+    const tx = await arena.connection.getParsedTransaction(signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
+    if (!tx) throw new Error(`transaction ${signature} not available from the RPC yet; re-run the sync`);
+    report.transactionsRead++;
+    // One arena memo says what the transaction is; anything else that touched the escrow is not a seat flow.
+    const tags = memosOf(tx).map((m) => /^arena-(seat|prize|refund):([^:]+)(?::(.+))?$/.exec(m)).filter((m) => m !== null);
+    if (tags.length !== 1) continue;
+    const [, tag, tableId, rest] = tags[0]!;
+    const flows = escrowTransfers(tx, account.toBase58()).filter((f) => f.direction === (tag === "seat" ? "in" : "out"));
+    for (const [i, f] of flows.entries()) {
+      const kind = tag === "seat" ? "seat" : tag === "refund" ? "refund" : treasury && f.wallet === treasury.toBase58() ? "platform" : "prize";
+      const res = await pool.query(
+        `insert into ${LEDGER_SCHEMA}.seat_flows
+           (cluster, signature, ix_index, escrow, collateral_mint, table_id, kind, wallet, agent_id, amount_raw, slot, block_time)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, to_timestamp($12))
+         on conflict do nothing`,
+        [cluster, signature, i, escrow.toBase58(), collateralMint.toBase58(), tableId, kind, f.wallet, tag === "seat" ? (rest ?? null) : null,
+         f.amountRaw.toString(), tx.slot, tx.blockTime ?? null],
+      );
+      report.rowsAdded += res.rowCount ?? 0;
+    }
+  }
+  await pool.query(`update ${LEDGER_SCHEMA}.escrows set last_signature = $3 where cluster = $1 and escrow_account = $2`, [
+    cluster, account.toBase58(), signatures[signatures.length - 1],
+  ]);
+  return report;
+}
+
+export interface SeatMoney {
+  tableId: string;
+  /** Seat fees paid in, prizes paid to owners, the arena's share, and fees sent back. */
+  seatFeesUsdc: number;
+  prizesUsdc: number;
+  platformUsdc: number;
+  refundedUsdc: number;
+  /** Still in escrow for this table: a table that is seating or playing, or money nobody has been paid yet. */
+  heldUsdc: number;
+}
+
+/** Seat money per table, newest first. With `tableId`, that table only. */
+export async function seatMoney(ledger: Ledger, cluster: string, tableId?: string): Promise<SeatMoney[]> {
+  const { rows } = await ledger.pool.query(
+    `select table_id,
+            coalesce(sum(amount_raw) filter (where kind = 'seat'), 0)     as seat_raw,
+            coalesce(sum(amount_raw) filter (where kind = 'prize'), 0)    as prize_raw,
+            coalesce(sum(amount_raw) filter (where kind = 'platform'), 0) as platform_raw,
+            coalesce(sum(amount_raw) filter (where kind = 'refund'), 0)   as refund_raw
+       from ${LEDGER_SCHEMA}.seat_flows
+      where cluster = $1 and ($2::text is null or table_id = $2)
+      group by table_id
+      order by max(slot) desc`,
+    [cluster, tableId ?? null],
+  );
+  return rows.map((r) => {
+    const n = (v: unknown) => Number(v) / USDC_UNIT;
+    return {
+      tableId: r.table_id,
+      seatFeesUsdc: n(r.seat_raw),
+      prizesUsdc: n(r.prize_raw),
+      platformUsdc: n(r.platform_raw),
+      refundedUsdc: n(r.refund_raw),
+      heldUsdc: n(Number(r.seat_raw) - Number(r.prize_raw) - Number(r.platform_raw) - Number(r.refund_raw)),
+    };
+  });
 }
 
 // --- stats ---------------------------------------------------------------------
@@ -345,6 +498,8 @@ export interface Traction {
   /** Total pm-AMM fees generated, and the arena's half as market creator. */
   feesUsdc: number;
   arenaFeesUsdc: number;
+  /** Arena platform fees collected by the treasury on bets. */
+  platformFeesUsdc: number;
   paidOutUsdc: number;
 }
 
@@ -358,6 +513,7 @@ export async function traction(ledger: Ledger, cluster?: string): Promise<Tracti
             coalesce(sum(t.usdc_raw) filter (where t.action in ('bet', 'cash_out')), 0)        as volume_raw,
             coalesce(sum(t.fee_raw), 0)                                                        as fee_raw,
             coalesce(sum(t.creator_fee_raw), 0)                                                as creator_fee_raw,
+            coalesce(sum(t.platform_fee_raw), 0)                                               as platform_fee_raw,
             coalesce(sum(t.usdc_raw) filter (where t.action = 'claim' and not t.is_house), 0)  as paid_raw
        from ${LEDGER_SCHEMA}.trades t
        join ${LEDGER_SCHEMA}.markets m using (cluster, market)
@@ -375,6 +531,7 @@ export async function traction(ledger: Ledger, cluster?: string): Promise<Tracti
     volumeUsdc: Number(r.volume_raw) / USDC_UNIT,
     feesUsdc: Number(r.fee_raw) / USDC_UNIT,
     arenaFeesUsdc: Number(r.creator_fee_raw) / USDC_UNIT,
+    platformFeesUsdc: Number(r.platform_fee_raw) / USDC_UNIT,
     paidOutUsdc: Number(r.paid_raw) / USDC_UNIT,
   }));
 }

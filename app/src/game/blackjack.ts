@@ -340,7 +340,12 @@ export async function playHandWith(handNo: number, chips: number[], random: () =
   return handResult(handNo, deal, agents);
 }
 
-/** Seats ordered best to worst. Ties go to the lower seat. */
-export function ranking(chips: number[]): number[] {
-  return chips.map((c, seat) => ({ c, seat })).sort((a, b) => b.c - a.c || a.seat - b.seat).map((r) => r.seat);
+/**
+ * Seats ordered best to worst. Seats level on chips are ordered by `tieBreak`
+ * (lowest first) when given: a live table draws it from the committed deck seed,
+ * so no seat is favoured. Without it, ties go to the lower seat.
+ */
+export function ranking(chips: number[], tieBreak?: (seat: number) => number): number[] {
+  const draw = (seat: number) => (tieBreak ? tieBreak(seat) : seat);
+  return chips.map((c, seat) => ({ c, seat })).sort((a, b) => b.c - a.c || draw(a.seat) - draw(b.seat) || a.seat - b.seat).map((r) => r.seat);
 }

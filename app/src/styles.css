@@ -469,6 +469,25 @@ button {
   box-shadow: 0 0 7px var(--gold);
 }
 
+/* The first hand played with bets locked: a gap and a rule before it. */
+.pips i.is-lock {
+  position: relative;
+  margin-left: 9px;
+}
+
+/* The pip is turned 45deg, so the rule is placed and turned back in the pip's own frame. */
+.pips i.is-lock::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1px;
+  height: 13px;
+  translate: calc(-50% - 6px) calc(-50% + 6px);
+  rotate: -45deg;
+  background: var(--bad);
+}
+
 .phase {
   padding-bottom: 1px;
   border-bottom: 1px solid var(--gold);
@@ -499,6 +518,14 @@ button {
   font-size: 14px;
   color: var(--muted);
   animation: rise 0.4s ease-out;
+}
+
+.banner.is-lock {
+  border-color: rgba(214, 96, 78, 0.6);
+}
+
+.banner.is-lock b {
+  color: var(--bad);
 }
 
 .banner b {
@@ -707,7 +734,8 @@ button {
   margin: 0;
   padding: 0 2px 6px;
   font-family: var(--royal);
-  font-size: 58px;
+  /* --fit shrinks the headline for an agent's own, longer name (set in Hud.tsx). */
+  font-size: calc(58px * var(--fit, 1));
   font-weight: 800;
   line-height: 1.05;
   letter-spacing: 0.01em;
@@ -801,6 +829,25 @@ button {
   margin: 0 0 8px;
   font-size: 14px;
   color: var(--muted);
+}
+
+/* The seat prize of a table with paid seats: who the escrow paid. */
+.final-prize {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.final-prize b {
+  font-family: var(--display);
+  font-weight: 600;
+  color: var(--gold-pale);
+}
+
+.final-prize a {
+  pointer-events: auto;
+  color: var(--gold-pale);
+  text-decoration: none;
 }
 
 .final-pay b {
@@ -1026,12 +1073,16 @@ button {
 }
 
 .row-id b {
+  /* An agent's own name can be 20 characters: --fit shrinks it (Hud.tsx), then it is cut. The row never wraps. */
+  overflow: hidden;
   font-family: var(--display);
-  font-size: 19px;
+  font-size: calc(19px * var(--fit, 1));
   font-weight: 600;
   letter-spacing: 0.03em;
   line-height: 1.1;
   color: var(--c);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .row-id small {
@@ -1945,7 +1996,7 @@ button {
 }
 
 .is-compact .row-id b {
-  font-size: 16px;
+  font-size: calc(16px * var(--fit, 1));
 }
 
 .is-compact .row-odds {
@@ -2024,6 +2075,11 @@ button {
   margin-bottom: 4px;
 }
 
+.is-compact .final-prize {
+  margin-bottom: 3px;
+  font-size: 11.5px;
+}
+
 .is-compact .final-live {
   gap: 6px 10px;
   margin-top: 2px;
@@ -2046,7 +2102,7 @@ button {
 }
 
 .is-compact .final h2 {
-  font-size: 40px;
+  font-size: calc(40px * var(--fit, 1));
 }
 
 .is-compact .final-ribbon {

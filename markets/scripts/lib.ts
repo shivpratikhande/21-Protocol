@@ -84,7 +84,10 @@ export async function printWallet(arena: Arena, owner: PublicKey): Promise<void>
     const u = await tokenBalance(arena, config.collateralMint, owner);
     console.log(`USDC        ${u.toFixed(2)}`);
   }
-  console.log(`collateral  ${config.collateralSymbol}  (${config.collateralMint.toBase58()})`);
+  // A mint of our own (a devnet test token) is not one of the two above: show what the wallet holds of it.
+  const known = Object.values(COLLATERAL_MINTS[config.cluster] ?? {}).some((m) => m.equals(config.collateralMint));
+  const held = known ? "" : `${(await tokenBalance(arena, config.collateralMint, owner)).toFixed(2)}  `;
+  console.log(`collateral  ${held}${config.collateralSymbol}  (${config.collateralMint.toBase58()})`);
 }
 
 /** Ask the pm-AMM devnet faucet for 1,000 mUSDC (+ a little SOL). One claim per wallet per hour. */
