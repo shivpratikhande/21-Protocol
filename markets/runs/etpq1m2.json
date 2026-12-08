@@ -1,0 +1,86 @@
+{
+  "cluster": "devnet",
+  "collateral": "6Eo6pcAoCwD4NfAT8YPSJASxVrnmVhy3sTvuV5YRtVyh",
+  "tableId": "etpq1m2",
+  "authority": "9zTToAfQmWwN6BKuAhCcCxhd3wiNv1g3QeYyMBWhpN1k",
+  "group": "6wXT3TNR2QRAFGDXzQ78de6J4AUShuYj3ATdg8RiKDV2",
+  "legs": [
+    {
+      "seat": 0,
+      "agent": "Alpha",
+      "market": "EqGkj8wzZ4PoeoejRd3WW4gUi94TvtNY8bRJBabo6gf9"
+    },
+    {
+      "seat": 1,
+      "agent": "Beta",
+      "market": "CXeKNdbg7mqozxzH8wDcah7MdDjiiH7RyR5fK2qQ3gXd"
+    },
+    {
+      "seat": 2,
+      "agent": "Gamma",
+      "market": "AGsM1RPuUEg3JSpi2NCtPcRx784XebfUT2U1zGkKpVcP"
+    },
+    {
+      "seat": 3,
+      "agent": "Delta",
+      "market": "7GW7c1t1Nor97UpupxUhHuaDXakSSBMEhSJm6EQvgDVm"
+    }
+  ],
+  "headToHead": [
+    {
+      "a": 0,
+      "b": 1,
+      "market": "FUbqbZdWeijnC2mBGut8LwQt3MyPLNxAXz4FouuFYxog"
+    }
+  ],
+  "trades": [
+    {
+      "who": "Alice",
+      "action": "bet 10 on Alpha",
+      "usdcLeg": 10,
+      "signature": "36dsz88A2cchfEiV9z62iNjpV2UNc9crQJr2dPHCaYzYDzgDfKa3dNiqcfznrpaQBLbgSBX3Sq4deFvzgmtLTsa",
+      "explorer": "https://solscan.io/tx/36dsz88A2cchfEiV9z62iNjpV2UNc9crQJr2dPHCaYzYDzgDfKa3dNiqcfznrpaQBLbgSBX3Sq4deFvzgmtLTsa?cluster=devnet"
+    },
+    {
+      "who": "Bob",
+      "action": "bet 6 on Gamma",
+      "usdcLeg": 6,
+      "signature": "4qKKK6k2ZLq76RekJjermEKGdREqD5pzvKavcyfKBEu3UcDrNEMKqjvQTAd9Y4QCz5na5nfa7WK3Tumkvgbx3Lcp",
+      "explorer": "https://solscan.io/tx/4qKKK6k2ZLq76RekJjermEKGdREqD5pzvKavcyfKBEu3UcDrNEMKqjvQTAd9Y4QCz5na5nfa7WK3Tumkvgbx3Lcp?cluster=devnet"
+    },
+    {
+      "who": "Carol",
+      "action": "bet 5 on Alpha",
+      "usdcLeg": 5,
+      "signature": "3WhTy1UFcxBicgkcQveUSfuKu8LiZWYEFAGFfdUi4MYvG9eSAmnHTmesQZeuxHf1cFkw37sbiN153ojouoFHc9Ez",
+      "explorer": "https://solscan.io/tx/3WhTy1UFcxBicgkcQveUSfuKu8LiZWYEFAGFfdUi4MYvG9eSAmnHTmesQZeuxHf1cFkw37sbiN153ojouoFHc9Ez?cluster=devnet"
+    },
+    {
+      "who": "Alice",
+      "action": "bet 4 on Alpha beats Beta",
+      "usdcLeg": 4,
+      "signature": "4Am4m9UQnhc8T7tcuDJjn9BmMsfL3akY1YSbjeAxDR8LC1sTBTM9dk8xvNrKkcTesJfnXca917QTWx3UUJKVDBJi",
+      "explorer": "https://solscan.io/tx/4Am4m9UQnhc8T7tcuDJjn9BmMsfL3akY1YSbjeAxDR8LC1sTBTM9dk8xvNrKkcTesJfnXca917QTWx3UUJKVDBJi?cluster=devnet"
+    },
+    {
+      "who": "Carol",
+      "action": "bet 3 against Beta",
+      "usdcLeg": 3,
+      "signature": "mZHCTGVFjSEesvKNEeJVroCVDiJKakrN5DoQNzdhhxcWgfQAKKNoq5aRks7QYtV1KaVCQGNzcYAbWKH2KpP1FUm",
+      "explorer": "https://solscan.io/tx/mZHCTGVFjSEesvKNEeJVroCVDiJKakrN5DoQNzdhhxcWgfQAKKNoq5aRks7QYtV1KaVCQGNzcYAbWKH2KpP1FUm?cluster=devnet"
+    },
+    {
+      "who": "Bob",
+      "action": "sell half of Gamma",
+      "usdcLeg": 3.365149,
+      "signature": "PojGRLQZbBkyxoXvf1wUiB7vWUe98WFeTEA7ioMniqsxaNwQqFCBa3XAsaYWbK6Sw92UNAxC1UEeYGw1AbXwKtf",
+      "explorer": "https://solscan.io/tx/PojGRLQZbBkyxoXvf1wUiB7vWUe98WFeTEA7ioMniqsxaNwQqFCBa3XAsaYWbK6Sw92UNAxC1UEeYGw1AbXwKtf?cluster=devnet"
+    }
+  ],
+  "volumeUsdc": 31.365149,
+  "feesUsdc": 0.627302,
+  "creatorFeesUsdc": 0.313651,
+  "bettorPnlUsdc": 19.238786000000005,
+  "housePnlUsdc": -19.55242999999996,
+  "unaccountedUsdc": -0.000007000000046164523
+}
