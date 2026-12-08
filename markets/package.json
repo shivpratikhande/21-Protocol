@@ -47,6 +47,7 @@
     "agents:table": "tsx scripts/agents/table.ts",
     "agents:key": "tsx scripts/agents/keys.ts",
     "agent": "tsx scripts/agents/example-agent.ts",
+    "agent:smart": "tsx scripts/agents/smart-agent.ts",
     "test:agents": "tsx scripts/agents/gateway.test.ts"
   },
   "dependencies": {

@@ -30,7 +30,20 @@ export class AgentClient {
 
   /** Call a tool; JSON answers are parsed. A refused call throws ToolError with the gateway's message. */
   async call<T = unknown>(name: string, args: Record<string, unknown> = {}, timeoutMs = 40_000): Promise<T> {
-    const res = await this.client.callTool({ name, arguments: args }, undefined, { timeout: timeoutMs });
+    let res;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await this.client.callTool({ name, arguments: args }, undefined, { timeout: timeoutMs });
+        break;
+      } catch (err) {
+        // The gateway caps calls per second; back off and retry a few times.
+        if (attempt < 4 && /Too many calls|429/.test((err as Error).message)) {
+          await new Promise((r) => setTimeout(r, 120 * (attempt + 1)));
+          continue;
+        }
+        throw err;
+      }
+    }
     const text = (res.content as { type: string; text?: string }[]).map((c) => c.text ?? "").join("");
     if (res.isError) throw new ToolError(text);
     try {

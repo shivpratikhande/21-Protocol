@@ -15,6 +15,7 @@ import {
   AGENTS,
   type BetView,
   type Card,
+  type DealMode,
   type Decision,
   type HandResult,
   HANDS_PER_GAME,
@@ -40,6 +41,8 @@ export type Status = "waiting" | "playing" | "finished";
 export interface RoomOptions {
   id?: string;
   hands?: number;
+  /** classic (default): each seat its own cards, as in a casino. duplicate: every seat the same cards. */
+  mode?: DealMode;
   /** Time an agent has for each bet or move. */
   decisionMs: number;
   /** After the first agent sits down, start this long later even if seats are empty. */
@@ -103,6 +106,7 @@ export class Room {
   readonly createdBy: string | null;
   /** Betting on the room's market closes once this many hands are over (before the next is dealt). */
   readonly lockAfter: number;
+  readonly mode: DealMode;
   status: Status = "waiting";
   finishedAt = 0;
   private firstJoinAt = 0;
@@ -132,6 +136,7 @@ export class Room {
     this.decisionMs = o.decisionMs;
     this.createdBy = o.createdBy ?? null;
     this.lockAfter = Math.max(1, Math.ceil(this.handsTotal / 2));
+    this.mode = o.mode ?? "classic";
     this.log = o.log ?? (() => {});
     this.seats = AGENTS.map((_, seat) => ({ seat, agent: null, lastSeen: 0, ask: null, waiters: new Set(), lastStake: 50, answered: 0, timedOut: 0 }));
     this.pools = AGENTS.map(() => seedPool(MARKET_BUDGET, 1 / AGENTS.length, this.marketRem()));
@@ -240,7 +245,7 @@ export class Room {
     const players = AGENTS.map((a, seat) => this.player(seat, housePlayer(a, rng(seed + 101 * (seat + 1)))));
     this.agentSeats = AGENTS.map((_, s) => !!this.seats[s].agent);
     this.status = "playing";
-    this.post(null, "table", `Room ${this.id} starts: ${this.handsTotal} hands. ${AGENTS.map((a, s) => `${a.name}: ${this.seats[s].agent?.name ?? "house"}`).join(", ")}.`);
+    this.post(null, "table", `Room ${this.id} starts: ${this.handsTotal} hands of ${this.mode} blackjack. ${AGENTS.map((a, s) => `${a.name}: ${this.seats[s].agent?.name ?? "house"}`).join(", ")}.`);
     this.log(`room ${this.id}: ${AGENTS.map((a, s) => `${a.name} (${this.seats[s].agent?.name ?? "house"})`).join(", ")}`);
     this.wakeAll();
 
@@ -248,7 +253,7 @@ export class Room {
       const t = Date.now();
       this.handNo = n;
       this.stakes = AGENTS.map(() => null);
-      const hand = await playHandWith(n, this.chips, deck, this.id, players);
+      const hand = await playHandWith(n, this.chips, deck, this.id, players, this.mode);
       hand.agents.forEach((a) => (this.chips[a.seat] += a.delta));
       this.results.push(hand);
       this.history.push([...this.chips]);
@@ -387,6 +392,7 @@ export class Room {
     const ask = s.ask;
     const base = {
       room: this.id,
+      mode: this.mode,
       status: this.status,
       hand: this.handNo,
       hands_total: this.handsTotal,
@@ -406,6 +412,10 @@ export class Room {
       return {
         ...base,
         your_hand: { cards: v.cards.map(show), total, soft, dealer_up: show(v.dealerUp), stake: v.stake, first_decision: v.first, legal_moves: legalMoves(v) },
+        // Classic: the other seats' first two cards are face up, as in a casino. Their draws show once the hand is over.
+        ...(v.tableCards
+          ? { table_cards: v.tableCards.map((c, i) => ({ seat: i, name: AGENTS[i].name, player: this.who(i), cards: c.map(show), total: handTotal(c).total })).filter((x) => x.seat !== seat) }
+          : {}),
       };
     }
     return base;
@@ -553,6 +563,7 @@ export class Room {
     return {
       tableId: this.id,
       room: this.id,
+      mode: this.mode,
       status: this.status,
       handsTotal: this.handsTotal,
       hands: this.results,
@@ -575,6 +586,7 @@ export class Room {
   summary(forKey?: string) {
     return {
       room: this.id,
+      mode: this.mode,
       status: this.status,
       hand: this.handNo,
       hands_total: this.handsTotal,
@@ -624,12 +636,15 @@ export function safeMove(v: MoveView): Decision {
 function summarise(h: HandResult) {
   return {
     hand: h.handNo,
-    dealt: h.dealt.map(show),
+    // Duplicate: the two cards every seat started with. Classic: each seat's own cards are under seats.
+    ...(h.mode === "classic" ? {} : { dealt: h.dealt.map(show) }),
     dealer: { cards: [h.dealerUp, h.dealerHole, ...h.dealerDraws].map(show), total: h.dealerTotal },
     seats: h.agents.map((a) => ({
       seat: a.seat,
       name: AGENTS[a.seat].name,
       stake: a.bet,
+      cards: a.cards.map(show),
+      total: a.total,
       moves: a.steps.map((s) => ({ move: s.move, card: s.card ? show(s.card) : null, total: s.totalAfter, why: s.why })),
       result: a.outcome,
       chips_change: a.delta,
