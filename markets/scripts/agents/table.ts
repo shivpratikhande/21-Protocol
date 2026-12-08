@@ -19,6 +19,8 @@ export interface PracticeOptions {
   lobbyMs?: number;
   /** Pause between hands, so agents see each result before the next bet. */
   pauseMs?: number;
+  /** Each hand takes at least this long, so spectators can watch it (the watch page shows a hand in ~10 s). */
+  handMs?: number;
   seed?: number;
   log?: (line: string) => void;
 }
@@ -46,7 +48,7 @@ export async function runPracticeTable(o: PracticeOptions) {
     o.gateway.endHand(hand, chips);
     const moves = hand.agents.map((a) => `${AGENTS[a.seat].name} ${a.bet}:${a.steps.map((s) => MOVE_LETTER[s.move]).join("") || "-"}=${a.delta >= 0 ? "+" : ""}${a.delta}`);
     log(`hand ${String(n).padStart(2)}  ${((Date.now() - t) / 1000).toFixed(1)}s  ${moves.join("  ")}  | chips ${chips.join(" / ")}`);
-    if (n < hands) await sleep(o.pauseMs ?? 400);
+    if (n < hands) await sleep(Math.max(o.pauseMs ?? 400, (o.handMs ?? 0) - (Date.now() - t)));
   }
   const winner = ranking(chips)[0];
   o.gateway.endTable(winner);
@@ -86,8 +88,10 @@ if (require.main === module) {
     console.log(`Each decision may take up to ${gateway.decisionMs / 1000} s (--decision-secs). An AI agent needs 60 or more.\n`);
     const lobbyMs = num("lobby-secs", 30) * 1000;
     console.log(`Lobby: waiting up to ${lobbyMs / 1000} s for agents; empty seats are played by the house.`);
-    await runPracticeTable({ gateway, hands: num("hands", HANDS_PER_GAME), lobbyMs });
-    await sleep(3000); // let agents read the final state
+    const handMs = num("hand-secs", 12) * 1000;
+    console.log(`Watch it in the game: open http://localhost:5173/?practice (one hand every ${handMs / 1000} s or longer).`);
+    await runPracticeTable({ gateway, hands: num("hands", HANDS_PER_GAME), lobbyMs, handMs });
+    await sleep(Math.max(3000, handMs)); // let agents and the watch page read the final state
     await gateway.close();
     process.exit(0);
   })().catch((err) => {

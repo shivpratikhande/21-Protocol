@@ -8,6 +8,7 @@
  *   demo   no dealer: a simulated game with play money on the same pm-AMM curve.
  */
 import { fetchFeed, openTable } from "../live/dealer";
+import { DEFAULT_PRACTICE_URL, fetchPractice, type PracticeFeed } from "../live/practice";
 import type { LiveFeed, LiveTable } from "../live/feed";
 import type { LiveMarkets, Receipt } from "../live/markets";
 import type { WalletKind } from "../live/wallet";
@@ -101,6 +102,10 @@ export interface ArenaState {
 const QUERY = new URLSearchParams(window.location.search);
 /** `?demo` keeps the page on the simulated table even when a dealer is running. */
 const DEMO_ONLY = QUERY.has("demo");
+/** `?practice` follows a practice table played by connected agents (markets: npm run agents:table). */
+const PRACTICE_URL = QUERY.has("practice")
+  ? QUERY.get("practice") || (import.meta.env.VITE_PRACTICE_URL as string | undefined) || DEFAULT_PRACTICE_URL
+  : null;
 /** The page stops taking bets this long before the chain does, so a bet is not sent into a closing market. */
 const CLOSE_GUARD_MS = 3000;
 /** `?speed=4` plays the demo table four times faster: handy for demos and for testing the end of a table. */
@@ -332,6 +337,10 @@ class ArenaStore {
     void (async () => {
       try {
         while (!token.cancelled) {
+          if (PRACTICE_URL) {
+            await this.followPractice(token, PRACTICE_URL);
+            continue;
+          }
           // A dealer that answers means there is a live table to follow. Otherwise
           // play one demo table, then look for the dealer again.
           const feed = DEMO_ONLY ? null : await fetchFeed(undefined, 0, 1500).catch(() => null);
@@ -366,22 +375,27 @@ class ArenaStore {
     this.feedTable = null;
   }
 
-  private async playTable(token: Token) {
+  /** A fresh play-money table: pools, positions, seats, lobby. */
+  private newDemoTable(label?: string, lobbyMs = LOBBY_MS) {
     this.tableNo += 1;
     this.random = rng(this.tableNo * 7919 + 17);
-    const chips = AGENTS.map(() => STARTING_CHIPS);
     this.pools = AGENTS.map(() => seedPool(POOL_BUDGET, 0.25, CLOSE_S));
     this.positions = AGENTS.map(() => ({ shares: 0, cost: 0 }));
     this.baseline = AGENTS.map(() => 0.25);
     if (this.wallet < 5) this.wallet = START_WALLET; // play money: refill a busted viewer
-    this.lobbyEnd = now() + LOBBY_MS;
+    this.lobbyEnd = now() + lobbyMs;
     this.state = { ...this.state, winner: null, bettingOpen: true };
     this.set({
-      tableNo: this.tableNo, tableLabel: String(this.tableNo), handNo: 0, phase: "lobby", seats: freshSeats(),
+      tableNo: this.tableNo, tableLabel: label ?? String(this.tableNo), handNo: 0, phase: "lobby", seats: freshSeats(),
       dealer: { cards: [], holeHidden: true, total: null }, caption: null,
       payout: null, odds: this.oddsView(), wallet: this.wallet, closesIn: Math.ceil(this.remaining()),
-      startsIn: Math.ceil(LOBBY_MS / 1000),
+      startsIn: Math.ceil(lobbyMs / 1000),
     });
+  }
+
+  private async playTable(token: Token) {
+    this.newDemoTable();
+    const chips = AGENTS.map(() => STARTING_CHIPS);
     await this.sleep(LOBBY_MS, token);
 
     for (let handNo = 1; handNo <= HANDS_PER_GAME; handNo++) {
@@ -402,7 +416,11 @@ class ArenaStore {
       await this.sleep(Math.max(2000 / SPEED, this.slotStart + SLOT_MS - now()), token);
     }
 
-    // Final: most chips wins; winning shares pay 1 each.
+    await this.finishDemo(chips, token);
+  }
+
+  /** Final of a play-money table: most chips wins; winning shares pay 1 each. */
+  private async finishDemo(chips: number[], token: Token) {
     const winner = ranking(chips)[0];
     const staked = this.positions.reduce((acc, p) => acc + p.cost, 0);
     const paid = this.positions[winner].shares;
@@ -420,6 +438,63 @@ class ArenaStore {
       odds: this.oddsView(), wallet: this.wallet, closesIn: 0,
     });
     await this.sleep(FINAL_MS, token);
+  }
+
+  // --- practice table ------------------------------------------------------------------
+
+  /** Id of the last practice table this page showed to the end, so it is not shown again. */
+  private practiceDone: string | null = null;
+
+  /**
+   * Follow a practice table: connected agents play it, this page shows each
+   * finished hand as it arrives and runs play-money odds on it.
+   */
+  private async followPractice(token: Token, base: string) {
+    this.newDemoTable("PRACTICE", 0);
+    let feed: PracticeFeed | null = null;
+    // Lobby: wait for a table that is being played.
+    for (;;) {
+      feed = await fetchPractice(base).catch(() => null);
+      if (feed && feed.status === "playing" && feed.tableId !== this.practiceDone) break;
+      if (feed && feed.status === "finished" && feed.tableId !== this.practiceDone && feed.hands.length > 0) break;
+      await this.sleep(1000, token);
+    }
+    const label = (feed.tableId ?? "practice").toUpperCase();
+    // Each seat's plate says who is playing it.
+    const seats = this.state.seats.map((s) => ({ ...s, tagline: feed!.seats[s.seat]?.agent ? "AI agent" : "house bot" }));
+    this.set({ tableLabel: label, seats });
+
+    const chips = AGENTS.map(() => STARTING_CHIPS);
+    const total = feed.handsTotal;
+    // Opened mid-table: take the hands already played without the show.
+    let seen = 0;
+    for (const hand of feed.hands.slice(0, -1)) {
+      this.skipHand(hand, chips, false);
+      seen++;
+    }
+    for (;;) {
+      if (seen < feed.hands.length) {
+        const hand = feed.hands[seen++];
+        this.slotStart = now();
+        if (hand.handNo >= total) {
+          // Betting closes before the final hand's cards are visible.
+          this.syncPools();
+          this.set({ bettingOpen: false });
+        }
+        this.baseline = this.oddsView().map((o) => o.prob);
+        await this.showHand(hand, chips, token, 1);
+        this.reprice(chips, total - hand.handNo);
+        this.publishOdds();
+        continue;
+      }
+      if (feed.status === "finished" || seen >= total) break;
+      await this.sleep(700, token);
+      const next = await fetchPractice(base).catch(() => null);
+      if (next && next.tableId !== feed.tableId) break; // a new table began: finish this one here
+      if (next) feed = next;
+    }
+    this.practiceDone = feed.tableId;
+    await this.finishDemo(chips, token);
   }
 
   // --- a hand on the felt (both sources) ------------------------------------------------

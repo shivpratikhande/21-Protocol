@@ -49,6 +49,7 @@ import {
   STARTING_CHIPS,
 } from "../../../app/src/game/blackjack";
 import { handEv, tableChances } from "../../../app/src/game/odds";
+import type { PracticeFeed } from "../../../app/src/live/practice";
 
 /** The rules for a table of `hands` hands. */
 export const rulesFor = (hands: number) => `DUPLICATE BLACKJACK: AGENT RULES
@@ -116,6 +117,9 @@ export interface GatewayOptions {
 
 type Status = "waiting" | "playing" | "finished";
 
+/** GET /feed: a practice table as spectators see it (the watch page reads this). */
+export type { PracticeFeed };
+
 export class AgentGateway {
   readonly decisionMs: number;
   private readonly idleMs: number;
@@ -135,6 +139,8 @@ export class AgentGateway {
   private history: number[][] = [];
   private results: HandResult[] = [];
   private winner: number | null = null;
+  /** Which seats an agent was playing when the table began (the rest are house). */
+  private agentSeats: boolean[] = AGENTS.map(() => false);
 
   constructor(private readonly opts: GatewayOptions) {
     this.decisionMs = opts.decisionMs ?? DEFAULT_DECISION_MS;
@@ -170,6 +176,7 @@ export class AgentGateway {
   beginTable(tableId: string, chips: number[], hands = HANDS_PER_GAME) {
     this.tableId = tableId;
     this.handsTotal = hands;
+    this.agentSeats = AGENTS.map((_, s) => this.connected(s));
     this.status = "playing";
     this.handNo = 0;
     this.chips = [...chips];
@@ -287,6 +294,19 @@ export class AgentGateway {
       };
     }
     return base;
+  }
+
+  /** The spectators' view: finished hands, standings, and who plays each seat. */
+  feed(): PracticeFeed {
+    return {
+      tableId: this.tableId || null,
+      status: this.status,
+      handsTotal: this.handsTotal,
+      hands: this.results,
+      chips: this.chips,
+      winner: this.winner,
+      seats: AGENTS.map((a, i) => ({ seat: i, name: a.name, agent: this.agentSeats[i] })),
+    };
   }
 
   // --- MCP ---------------------------------------------------------------------------
@@ -408,6 +428,11 @@ export class AgentGateway {
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     };
+    if (url.pathname === "/feed" && req.method === "GET") {
+      // Public: what spectators may see. Hands appear only once they are over.
+      res.setHeader("access-control-allow-origin", "*");
+      return json(200, this.feed());
+    }
     if (url.pathname === "/health") return json(200, { ok: true, status: this.status, table: this.tableId, hand: this.handNo, seats: AGENTS.map((_, i) => this.connected(i)) });
     if (url.pathname !== "/mcp") return json(404, { error: "Agent Arena gateway: use your seat's connection string (/mcp?token=...)" });
     if (req.method !== "POST") return json(405, { jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed." }, id: null });
