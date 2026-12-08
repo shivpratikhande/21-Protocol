@@ -8,7 +8,7 @@ import type { ArenaState } from "../game/store";
 import { Bar } from "./Bar";
 import { CardRack } from "./Cards";
 import { ChipStack } from "./Chips";
-import { Mascot } from "./Mascot";
+import { headTop, Mascot } from "./Mascot";
 import { AGENT_RADIUS, BET_SPOTS, CAMERA_POS, CAMERA_TARGET, DEALER_RACK, onArc, RACKS, SEAT_ANGLES, SHOE, TABLE_Y, type Inset } from "./layout";
 import { Anchor } from "./pins";
 import { feltTexture, FELT_RADIUS, leatherBump, stitchTexture, TABLE_RADIUS, walnutTexture } from "./textures";
@@ -284,10 +284,9 @@ function WinnerCrown({ seat }: { seat: number | null }) {
     shown.current = THREE.MathUtils.damp(shown.current, seat !== null ? 1 : 0, 4.5, Math.min(dt, 0.05));
     const k = shown.current;
     g.visible = k > 0.01;
-    if (seat !== null) {
-      const p = onArc(SEAT_ANGLES[seat], AGENT_RADIUS);
-      g.position.set(p.x, 2.84 + (1 - k) * 1.1 + Math.sin(clock.elapsedTime * 2.2) * 0.03, p.z + 0.04);
-    }
+    const top = seat !== null ? headTop(seat) : undefined;
+    // Rides on the winner's head, wherever the wave takes it.
+    if (top) g.position.set(top.x, top.y + 0.12 + (1 - k) * 1.1 + Math.sin(clock.elapsedTime * 2.2) * 0.02, top.z);
     g.rotation.y = clock.elapsedTime * 0.8;
     g.rotation.z = Math.sin(clock.elapsedTime * 1.3) * 0.05;
     g.scale.setScalar(Math.max(k, 0.001) * 1.15);
@@ -393,7 +392,7 @@ export function Scene({ state, selected, onSelect, inset }: SceneProps) {
       <Shoe />
 
       {seats.map((s) => (
-        <Mascot key={s.seat} seat={s} onSelect={onSelect} />
+        <Mascot key={s.seat} seat={s} champion={phase === "final" && winner === s.seat} onSelect={onSelect} />
       ))}
 
       {seats.map((s) => (

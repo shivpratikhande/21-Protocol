@@ -11,7 +11,8 @@
     "declaration": true,
     "sourceMap": true,
     "outDir": "dist",
-    "rootDir": ".",
+    // The dealer script shares the game engine in ../app/src/game. The build (tsconfig.build.json) emits src only.
+    "rootDir": "..",
     "types": ["node"]
   },
   "include": ["src/**/*.ts", "scripts/**/*.ts"]

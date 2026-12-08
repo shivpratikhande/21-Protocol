@@ -42,7 +42,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx scripts/selftest.ts",
     "arena": "tsx scripts/arena.ts",
-    "e2e": "tsx scripts/e2e-devnet.ts"
+    "e2e": "tsx scripts/e2e-devnet.ts",
+    "dealer": "tsx scripts/dealer.ts"
   },
   "dependencies": {
     "@anchor-lang/core": "^1.2.2",

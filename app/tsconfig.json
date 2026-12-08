@@ -10,7 +10,15 @@
     "skipLibCheck": true,
     "isolatedModules": true,
     "resolveJsonModule": true,
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    "paths": {
+      "@agent-arena/markets": ["../markets/src/index.ts"],
+      "@solana/web3.js": ["./node_modules/@solana/web3.js"],
+      "@anchor-lang/core": ["./node_modules/@anchor-lang/core"],
+      "@solana/spl-token": ["./node_modules/@solana/spl-token"],
+      "@pm-amm/sdk": ["./node_modules/@pm-amm/sdk"],
+      "@noble/hashes/*": ["./node_modules/@noble/hashes/*"]
+    }
   },
   "include": ["src"]
 }

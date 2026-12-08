@@ -384,40 +384,6 @@ export function cardBack(): THREE.CanvasTexture {
   });
 }
 
-// --- characters -------------------------------------------------------------------
-
-/** Tortoise shell: a honeycomb of scutes. Tiles cleanly around the dome. */
-export function shellTexture(): THREE.CanvasTexture {
-  const R = 512 / (8 * Math.sqrt(3)); // eight scutes across
-  const H = Math.round(R * 3 * 4);
-  const tex = make("shell", 512, H, (ctx) => {
-    ctx.fillStyle = "#3a2718";
-    ctx.fillRect(0, 0, 512, H);
-    const w = Math.sqrt(3) * R;
-    for (let row = -1; row * 1.5 * R < H + R; row++) {
-      for (let col = -1; col * w < 512 + w; col++) {
-        const cx = col * w + (row % 2 ? w / 2 : 0);
-        const cy = row * 1.5 * R;
-        const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, R);
-        g.addColorStop(0, "#a98048");
-        g.addColorStop(0.65, "#7d5832");
-        g.addColorStop(1, "#5e4126");
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        for (let k = 0; k < 6; k++) {
-          const ang = Math.PI / 6 + (k * Math.PI) / 3;
-          ctx.lineTo(cx + Math.cos(ang) * (R - 4.5), cy + Math.sin(ang) * (R - 4.5));
-        }
-        ctx.closePath();
-        ctx.fill();
-      }
-    }
-  });
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(2, 1);
-  return tex;
-}
-
 // --- table ------------------------------------------------------------------------
 
 /** Outer edge of the table (the padded rail). */

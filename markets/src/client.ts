@@ -16,6 +16,11 @@ export interface Arena {
   config: ArenaConfig;
   /** Signer pubkey; undefined on a read-only arena (odds display only). */
   wallet?: PublicKey;
+  /**
+   * Cluster clock minus the local clock, in seconds (set by `syncClock`). Pool
+   * liquidity depends on the time left, so quotes are priced at cluster time.
+   */
+  clockSkew?: number;
 }
 
 /** Signing arena (bet, create, settle) from an AnchorProvider, e.g. the wallet adapter. */
@@ -41,4 +46,15 @@ export async function chainNow(connection: Connection): Promise<number> {
   const slot = await connection.getSlot("confirmed");
   const t = await connection.getBlockTime(slot);
   return t ?? Math.floor(Date.now() / 1000);
+}
+
+/** Measure how far the cluster clock is from the local one and remember it on the arena. */
+export async function syncClock(arena: Arena): Promise<number> {
+  arena.clockSkew = (await chainNow(arena.connection)) - Date.now() / 1000;
+  return arena.clockSkew;
+}
+
+/** The arena's best estimate of the cluster clock (unix seconds), with no RPC call. */
+export function arenaNow(arena: Arena): number {
+  return Math.floor(Date.now() / 1000 + (arena.clockSkew ?? 0));
 }

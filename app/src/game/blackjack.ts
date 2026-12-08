@@ -1,8 +1,8 @@
 /**
  * Duplicate blackjack: every agent plays its own copy of the SAME deck, so luck
  * is identical and only decisions separate them. This module is the pure game
- * (no timing, no rendering) and doubles as the demo feed until the dealer
- * service is connected.
+ * (no timing, no rendering, no browser APIs): the demo table runs it in the
+ * page, and the dealer service (markets/scripts/dealer.ts) runs it for live tables.
  */
 
 export type Suit = "♠" | "♥" | "♦" | "♣";

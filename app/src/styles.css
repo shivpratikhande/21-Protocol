@@ -1549,6 +1549,198 @@ button {
   color: var(--gold-deep);
 }
 
+/* ---------- live table: wallet, claim, links ---------- */
+
+.banner-go,
+.final-open,
+.final-claim {
+  flex: none;
+  pointer-events: auto;
+  border-radius: 4px;
+  font-family: var(--display);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.banner-go,
+.final-claim {
+  padding: 6px 14px 7px;
+  border: 1px solid #fbe9a6;
+  background: linear-gradient(180deg, #fbe9a6 0%, #f2c14e 40%, #c9952f 64%, #a87a22 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 2px 0 #5a3f0e;
+  font-size: 14px;
+  color: #2e1c05;
+}
+
+.banner-go:hover,
+.final-claim:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.final-live {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 14px;
+  margin-top: 4px;
+}
+
+.final-claim {
+  padding: 8px 20px 9px;
+  font-size: 16px;
+}
+
+.final-claim:disabled {
+  filter: grayscale(0.5) brightness(0.8);
+  cursor: wait;
+}
+
+.final-open {
+  padding: 7px 14px 8px;
+  border: 1px solid var(--gold-deep);
+  background: rgba(0, 0, 0, 0.35);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--gold-pale);
+}
+
+.final-open:hover {
+  background: rgba(242, 193, 78, 0.16);
+}
+
+.final-chain {
+  font-family: var(--display);
+  font-size: 11px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.final-chain.is-done {
+  color: var(--good);
+}
+
+.connect p {
+  margin: 0 0 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.connect-row {
+  display: flex;
+  gap: 8px;
+}
+
+.connect-row .place {
+  flex: 1;
+}
+
+.connect-alt {
+  flex: none;
+  padding: 0 14px;
+  border-radius: 5px;
+  border: 1px solid var(--gold-deep);
+  background: rgba(0, 0, 0, 0.3);
+  font-family: var(--display);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--gold-pale);
+}
+
+.connect-alt:hover:not(:disabled) {
+  background: rgba(242, 193, 78, 0.16);
+}
+
+.connect small {
+  display: block;
+  margin-top: 9px;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.account {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 24px 4px; /* clear of the plaque's corner ornaments */
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.account b {
+  margin-right: 4px;
+  font-family: var(--display);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--gold-pale);
+}
+
+.account em {
+  font-style: normal;
+  color: var(--bad);
+}
+
+.account-actions {
+  display: flex;
+  gap: 5px;
+}
+
+.account button {
+  padding: 1px 7px 2px;
+  border-radius: 3px;
+  border: 1px solid var(--gold-dark);
+  background: rgba(0, 0, 0, 0.3);
+  font-family: var(--display);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--gold-pale);
+}
+
+.account button:hover:not(:disabled) {
+  background: rgba(242, 193, 78, 0.16);
+}
+
+.account button:disabled,
+.row-pos button:disabled,
+.connect-alt:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.note a {
+  margin-left: 7px;
+  color: var(--gold-pale);
+  text-decoration: none;
+  border-bottom: 1px solid var(--gold-dark);
+}
+
+.note a:hover {
+  border-bottom-color: var(--gold);
+}
+
+.brand-sub a,
+.final-kicker a {
+  pointer-events: auto;
+  color: inherit;
+  text-decoration: none;
+  border-bottom: 1px solid var(--gold-dark);
+}
+
+.brand-sub a:hover,
+.final-kicker a:hover {
+  color: var(--gold-pale);
+  border-bottom-color: var(--gold);
+}
+
 /* ---------- narrow screens: the board becomes a bottom sheet ---------- */
 
 .is-compact .top {
@@ -1777,8 +1969,45 @@ button {
   border-top: 0;
 }
 
+/* The result card stands on the sheet's top edge, so the sheet never covers
+   its Claim button however tall the card grows. */
 .is-compact .final {
-  padding: 30px 18px 12px;
+  top: auto;
+  bottom: calc(var(--sheet) + 6px);
+  transform: translateX(-50%);
+  padding: 28px 16px 10px;
+}
+
+/* On a short screen the card reaches up into the header. Its own first line
+   names the table and links to it, so the two header lines step aside. */
+@media (max-height: 880px) {
+  .is-compact:has(.final) .brand-sub,
+  .is-compact:has(.final) .status {
+    visibility: hidden;
+  }
+}
+
+.is-compact .final ol {
+  margin-bottom: 8px;
+}
+
+.is-compact .final-pay {
+  margin-bottom: 4px;
+}
+
+.is-compact .final-live {
+  gap: 6px 10px;
+  margin-top: 2px;
+}
+
+.is-compact .final-claim {
+  padding: 6px 16px 7px;
+  font-size: 14px;
+}
+
+.is-compact .final-open {
+  padding: 5px 12px 6px;
+  font-size: 12px;
 }
 
 .is-compact .final-crown {
@@ -1797,7 +2026,7 @@ button {
 }
 
 .is-compact .final li {
-  padding: 3px 6px;
+  padding: 2px 6px;
 }
 
 /* Short desktop windows: drop the ornaments before any of the four rows. */

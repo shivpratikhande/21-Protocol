@@ -7,7 +7,7 @@
  */
 import { getAssociatedTokenAddressSync, unpackAccount } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
-import { Arena, requireWallet } from "./client";
+import { Arena, arenaNow, requireWallet } from "./client";
 import { USDC_UNIT } from "./config";
 import { BuyQuote, quoteBuy, quoteSell, SellQuote, Side, snapshotMarket } from "./pricing";
 import { fetchMarkets, TableMarkets } from "./tableMarkets";
@@ -17,7 +17,7 @@ export const DEFAULT_SLIPPAGE_BPS = 150;
 async function openSnapshot(arena: Arena, market: PublicKey) {
   const m = await arena.pm.fetchMarket(market);
   if (!m) throw new Error(`market ${market.toBase58()} not found`);
-  const snap = snapshotMarket(market, m);
+  const snap = snapshotMarket(market, m, arenaNow(arena));
   if (snap.resolved) throw new Error(`"${snap.name}" is already settled`);
   if (!snap.open) throw new Error(`betting on "${snap.name}" is closed`);
   return snap;

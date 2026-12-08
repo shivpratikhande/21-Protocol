@@ -1,10 +1,20 @@
 /**
  * The table, as the watch page sees it: seats, cards, the agents' reasoning,
  * live odds and the viewer's own bets. One store drives both the 3D scene and
- * the HUD. Today it runs a simulated game; the shape is what the live feed will fill.
+ * the HUD, from one of two sources:
+ *
+ *   live   a dealer service is running (markets/scripts/dealer.ts): the game comes
+ *          from its feed, and odds, balances and bets are the pm-AMM on Solana.
+ *   demo   no dealer: a simulated game with play money on the same pm-AMM curve.
  */
-import { AgentHand, AGENTS, Card, handTotal, HANDS_PER_GAME, playHand, ranking, rng, STARTING_CHIPS } from "./blackjack";
+import { fetchFeed, openTable } from "../live/dealer";
+import type { LiveFeed, LiveTable } from "../live/feed";
+import type { LiveMarkets, Receipt } from "../live/markets";
+import type { WalletKind } from "../live/wallet";
+import { AgentHand, AGENTS, Card, HandResult, handTotal, HANDS_PER_GAME, playHand, ranking, rng, STARTING_CHIPS } from "./blackjack";
 import { buy, BuyQuote, Pool, priceOf, quoteBuy, quoteSell, seedPool, sell, setPrice, touch, winChances } from "./pools";
+
+export type { Receipt } from "../live/markets";
 
 export type Phase = "lobby" | "deal" | "play" | "dealer" | "settle" | "final";
 export type Mood = "idle" | "thinking" | "pleased" | "sour" | "bust" | "folded";
@@ -39,8 +49,36 @@ export interface OddsView {
   value: number;
 }
 
+/** The live table's on-chain side. Absent on the demo table. */
+export interface LiveView {
+  /** "idle": the dealer is up but no table is open. */
+  status: "idle" | LiveTable["status"];
+  /** What the dealer is doing while a table opens or settles, or what went wrong. */
+  message: string | null;
+  /** The dealer has stopped answering. Odds and positions still come from the chain. */
+  offline: boolean;
+  cluster: string;
+  /** Name of the collateral, e.g. "tUSDC". */
+  symbol: string;
+  /** Explorer page of the table's winner market. */
+  explorer: string | null;
+  account: { kind: WalletKind; label: string; address: string; sol: number } | null;
+  /** Extension wallets found in this browser. */
+  wallets: { kind: WalletKind; label: string }[];
+  /** A wallet action is under way: the text for its button. */
+  busy: string | null;
+  faucet: boolean;
+  /** The result is written to the pm-AMM. */
+  resolved: boolean;
+  /** Winning shares this wallet can redeem now, and what its claim has paid. */
+  claimable: number;
+  claimed: number | null;
+}
+
 export interface ArenaState {
+  /** Counts tables seen by this page; `tableLabel` is the name to show. */
   tableNo: number;
+  tableLabel: string;
   handNo: number;
   phase: Phase;
   seats: SeatView[];
@@ -50,22 +88,29 @@ export interface ArenaState {
   bettingOpen: boolean;
   /** Seconds until betting closes (the moment the final hand is dealt). */
   closesIn: number;
+  /** Seconds until the first hand, while the table is in the lobby. */
+  startsIn: number;
+  /** The viewer's balance: play money on the demo table, the wallet's collateral on a live one. */
   wallet: number;
   winner: number | null;
   /** Result of the viewer's bets on the table that just finished. */
   payout: { staked: number; paid: number } | null;
+  live: LiveView | null;
 }
 
-/** `?speed=4` plays the table four times faster: handy for demos and for testing the end of a table. */
-const SPEED = Math.min(20, Math.max(0.25, Number(new URLSearchParams(window.location.search).get("speed")) || 1));
+const QUERY = new URLSearchParams(window.location.search);
+/** `?demo` keeps the page on the simulated table even when a dealer is running. */
+const DEMO_ONLY = QUERY.has("demo");
+/** The page stops taking bets this long before the chain does, so a bet is not sent into a closing market. */
+const CLOSE_GUARD_MS = 3000;
+/** `?speed=4` plays the demo table four times faster: handy for demos and for testing the end of a table. */
+const SPEED = Math.min(20, Math.max(0.25, Number(QUERY.get("speed")) || 1));
 const LOBBY_MS = 9000 / SPEED;
 const SLOT_MS = 11500 / SPEED;
 /** The result card stays readable even on a fast table. */
 const FINAL_MS = 9500 / Math.min(SPEED, 2);
 const SLOT_S = SLOT_MS / 1000;
 const CLOSE_S = LOBBY_MS / 1000 + (HANDS_PER_GAME - 1) * SLOT_S;
-/** Seconds of play between the first deal and the close of betting. */
-export const PLAY_S = (HANDS_PER_GAME - 1) * SLOT_S;
 const POOL_BUDGET = 400;
 const START_WALLET = 100;
 /** Typical chips won or lost per hand, by play style: bigger stakes swing more. */
@@ -97,12 +142,20 @@ class ArenaStore {
   private lobbyEnd = 0;
   private tableNo = 41;
   private wallet = START_WALLET;
+  /** Live mode: the chain side, the table the dealer is running, and the dealer's clock minus ours (ms). */
+  private markets: LiveMarkets | null = null;
+  private feedTable: LiveTable | null = null;
+  private dealerClock = 0;
+  private misses = 0;
+  private walletChoices: LiveView["wallets"] = [];
+  private findWallets: () => LiveView["wallets"] = () => [];
 
   private state: ArenaState = {
-    tableNo: 41, handNo: 0, phase: "lobby", seats: freshSeats(),
+    tableNo: 41, tableLabel: "41", handNo: 0, phase: "lobby", seats: freshSeats(),
     dealer: { cards: [], holeHidden: true, total: null }, caption: null,
     odds: AGENTS.map((a) => ({ seat: a.seat, price: 0.25, prob: 0.25, drift: 0, shares: 0, cost: 0, value: 0 })),
-    bettingOpen: true, closesIn: Math.round(CLOSE_S), wallet: START_WALLET, winner: null, payout: null,
+    bettingOpen: true, closesIn: Math.round(CLOSE_S), startsIn: Math.round(LOBBY_MS / 1000), wallet: START_WALLET,
+    winner: null, payout: null, live: null,
   };
 
   subscribe = (fn: () => void) => {
@@ -135,9 +188,9 @@ class ArenaStore {
     );
   }
 
-  /** A pause inside a hand, in table time. */
-  private beat(ms: number, token: Token): Promise<void> {
-    return this.sleep(ms / SPEED, token);
+  /** A pause inside a hand. `pace` stretches or squeezes the hand to fit its slot. */
+  private beat(ms: number, token: Token, pace: number): Promise<void> {
+    return this.sleep(ms * pace, token);
   }
 
   // --- odds -------------------------------------------------------------------
@@ -150,6 +203,16 @@ class ArenaStore {
 
   private oddsView(): OddsView[] {
     const { winner, bettingOpen } = this.state;
+    const live = this.markets;
+    if (live) {
+      // Once the last hand is over the result is known, whatever the closed pools still say.
+      return AGENTS.map((a, i) => {
+        const v = live.view(i);
+        const prob = winner !== null ? (i === winner ? 1 : 0) : v.prob;
+        const value = winner !== null ? (i === winner ? v.shares : 0) : v.value;
+        return { seat: a.seat, price: winner !== null ? prob : v.price, prob, drift: prob - this.baseline[i], shares: v.shares, cost: v.cost, value };
+      });
+    }
     const prices = winner !== null ? AGENTS.map((a) => (a.seat === winner ? 1 : 0)) : this.pools.map(priceOf);
     const sum = prices.reduce((a, b) => a + b, 0) || 1;
     return AGENTS.map((a, i) => {
@@ -161,7 +224,8 @@ class ArenaStore {
   }
 
   private publishOdds() {
-    this.set({ odds: this.oddsView(), wallet: this.wallet, closesIn: Math.ceil(this.remaining()) });
+    const startsIn = this.state.phase === "lobby" ? Math.ceil(Math.max(0, (this.lobbyEnd - now()) / 1000)) : 0;
+    this.set({ odds: this.oddsView(), wallet: this.wallet, closesIn: Math.ceil(this.remaining()), startsIn });
   }
 
   /** The rest of the market reacting to the chip counts after a hand. */
@@ -177,6 +241,7 @@ class ArenaStore {
   }
 
   private tick = () => {
+    if (this.markets) return this.publishLive();
     const { bettingOpen, phase } = this.state;
     if (bettingOpen && phase !== "lobby" && this.random() < 0.35) {
       // Background trading: a small order on a random agent.
@@ -190,15 +255,18 @@ class ArenaStore {
   // --- viewer actions -----------------------------------------------------------
 
   quote(seat: number, stake: number): BuyQuote | null {
-    if (!this.state.bettingOpen || !(stake > 0) || !this.pools[seat]) return null;
+    if (!this.state.bettingOpen || !(stake > 0)) return null;
+    if (this.markets) return this.markets.quote(seat, stake);
+    if (!this.pools[seat]) return null;
     const copy = { ...this.pools[seat] };
     touch(copy, this.remaining());
     return quoteBuy(copy, stake);
   }
 
-  bet(seat: number, stake: number): { ok: boolean; message: string } {
+  async bet(seat: number, stake: number): Promise<Receipt> {
     if (!this.state.bettingOpen) return { ok: false, message: "Betting is closed for this table" };
     if (!(stake > 0)) return { ok: false, message: "Enter a stake" };
+    if (this.markets) return this.markets.bet(seat, stake);
     if (stake > this.wallet + 1e-9) return { ok: false, message: "Not enough balance" };
     this.syncPools();
     const q = buy(this.pools[seat], stake);
@@ -209,9 +277,10 @@ class ArenaStore {
     return { ok: true, message: `${q.shares.toFixed(2)} shares of ${AGENTS[seat].name} at ${(q.avgPrice * 100).toFixed(1)}¢` };
   }
 
-  cashOut(seat: number): { ok: boolean; message: string } {
-    const pos = this.positions[seat];
+  async cashOut(seat: number): Promise<Receipt> {
     if (!this.state.bettingOpen) return { ok: false, message: "Betting is closed: positions settle at the end" };
+    if (this.markets) return this.markets.cashOut(seat);
+    const pos = this.positions[seat];
     if (pos.shares <= 0) return { ok: false, message: "No position to cash out" };
     this.syncPools();
     const got = sell(this.pools[seat], pos.shares);
@@ -219,6 +288,38 @@ class ArenaStore {
     this.positions[seat] = { shares: 0, cost: 0 };
     this.publishOdds();
     return { ok: true, message: `Cashed out ${AGENTS[seat].name} for ${got.toFixed(2)}` };
+  }
+
+  // --- live table only: wallet, test funds, claim, next table -----------------------
+
+  private readonly offline: Receipt = { ok: false, message: "No live table: this is the demo" };
+
+  async connect(kind: WalletKind): Promise<Receipt> {
+    return this.markets ? this.markets.connect(kind) : this.offline;
+  }
+
+  async disconnect(): Promise<void> {
+    await this.markets?.disconnect();
+  }
+
+  async faucet(): Promise<Receipt> {
+    return this.markets ? this.markets.faucet() : this.offline;
+  }
+
+  /** Redeem winning shares once the table is settled on chain. */
+  async claim(): Promise<Receipt> {
+    return this.markets ? this.markets.claim() : this.offline;
+  }
+
+  /** Ask the dealer for a new table. Its markets take about half a minute to open. */
+  async openTable(): Promise<Receipt> {
+    if (!this.markets) return this.offline;
+    try {
+      await openTable();
+      return { ok: true, message: "Opening a new table" };
+    } catch (err) {
+      return { ok: false, message: String((err as Error)?.message ?? err) };
+    }
   }
 
   // --- game loop ------------------------------------------------------------------
@@ -230,7 +331,25 @@ class ArenaStore {
     this.timer = setInterval(this.tick, 900);
     void (async () => {
       try {
-        while (!token.cancelled) await this.playTable(token);
+        while (!token.cancelled) {
+          // A dealer that answers means there is a live table to follow. Otherwise
+          // play one demo table, then look for the dealer again.
+          const feed = DEMO_ONLY ? null : await fetchFeed(undefined, 0, 1500).catch(() => null);
+          if (token.cancelled) return;
+          if (feed) {
+            try {
+              await this.followLive(token, feed);
+            } catch (err) {
+              if (err instanceof Cancelled) throw err;
+              console.error("live table unavailable, showing the demo", err);
+              this.markets?.closeTable();
+              this.markets = null;
+              this.feedTable = null;
+              this.set({ live: null });
+            }
+          }
+          await this.playTable(token);
+        }
       } catch (err) {
         if (!(err instanceof Cancelled)) throw err;
       }
@@ -242,6 +361,9 @@ class ArenaStore {
     this.token = null;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.markets?.closeTable();
+    this.markets = null;
+    this.feedTable = null;
   }
 
   private async playTable(token: Token) {
@@ -255,9 +377,10 @@ class ArenaStore {
     this.lobbyEnd = now() + LOBBY_MS;
     this.state = { ...this.state, winner: null, bettingOpen: true };
     this.set({
-      tableNo: this.tableNo, handNo: 0, phase: "lobby", seats: freshSeats(),
+      tableNo: this.tableNo, tableLabel: String(this.tableNo), handNo: 0, phase: "lobby", seats: freshSeats(),
       dealer: { cards: [], holeHidden: true, total: null }, caption: null,
       payout: null, odds: this.oddsView(), wallet: this.wallet, closesIn: Math.ceil(this.remaining()),
+      startsIn: Math.ceil(LOBBY_MS / 1000),
     });
     await this.sleep(LOBBY_MS, token);
 
@@ -272,59 +395,8 @@ class ArenaStore {
       const hand = playHand(handNo, chips, this.random, `t${this.tableNo}`);
       this.baseline = this.oddsView().map((o) => o.prob);
 
-      // Deal: the same two cards to every agent.
-      this.set({
-        handNo, phase: "deal", caption: null,
-        dealer: { cards: [hand.dealerUp, hand.dealerHole], holeHidden: true, total: hand.dealerUp.value },
-        seats: this.state.seats.map((s) => ({
-          ...s, bet: hand.agents[s.seat].bet, cards: [...hand.dealt], total: handTotal(hand.dealt).total,
-          mood: "idle", badge: handTotal(hand.dealt).total === 21 ? "BLACKJACK" : null,
-          tone: handTotal(hand.dealt).total === 21 ? "good" : "neutral",
-        })),
-      });
-      await this.beat(1900, token);
-
-      // Play: agents act in rounds; one agent's reasoning is shown per round.
-      const rounds = Math.max(...hand.agents.map((a) => a.steps.length));
-      for (let r = 0; r < rounds; r++) {
-        const acting = hand.agents.filter((a) => a.steps[r]);
-        const featured = acting.find((a) => a.seat === (handNo + r) % AGENTS.length) ?? acting[0];
-        this.set({
-          phase: "play",
-          caption: { seat: featured.seat, text: featured.steps[r].why },
-          seats: this.state.seats.map((s) => (hand.agents[s.seat].steps[r] ? { ...s, mood: "thinking", badge: null } : s)),
-        });
-        await this.beat(1500, token);
-        this.seats((s) => {
-          const step = hand.agents[s.seat].steps[r];
-          if (!step) return null;
-          const bust = step.totalAfter > 21;
-          return {
-            cards: step.card ? [...s.cards, step.card] : s.cards,
-            total: step.totalAfter,
-            bet: step.move === "double" ? hand.agents[s.seat].bet : s.bet,
-            badge: bust ? "BUST" : step.move.toUpperCase(),
-            tone: bust || step.move === "surrender" ? "bad" : "neutral",
-            mood: bust ? "bust" : step.move === "surrender" ? "folded" : "idle",
-          };
-        });
-        await this.beat(850, token);
-      }
-
-      // Dealer: turn the hole card, then draw to 17.
-      const shown = [hand.dealerUp, hand.dealerHole];
-      this.set({ phase: "dealer", caption: null, dealer: { cards: [...shown], holeHidden: false, total: handTotal(shown).total } });
-      await this.beat(900, token);
-      for (const card of hand.dealerDraws) {
-        shown.push(card);
-        this.set({ dealer: { cards: [...shown], holeHidden: false, total: handTotal(shown).total } });
-        await this.beat(700, token);
-      }
-
-      // Settle the hand, then the market reprices on the new chip counts.
-      hand.agents.forEach((a) => (chips[a.seat] += a.delta));
-      this.seats((s) => settleBadge(hand.agents[s.seat], chips[s.seat]));
-      this.set({ phase: "settle" });
+      await this.showHand(hand, chips, token, 1 / SPEED);
+      // The market reprices on the new chip counts.
       this.reprice(chips, HANDS_PER_GAME - handNo);
       this.publishOdds();
       await this.sleep(Math.max(2000 / SPEED, this.slotStart + SLOT_MS - now()), token);
@@ -349,6 +421,237 @@ class ArenaStore {
     });
     await this.sleep(FINAL_MS, token);
   }
+
+  // --- a hand on the felt (both sources) ------------------------------------------------
+
+  /** Show one hand beat by beat: deal, each agent's moves, the dealer, the result. Updates `chips`. */
+  private async showHand(hand: HandResult, chips: number[], token: Token, pace: number) {
+    const handNo = hand.handNo;
+    // Deal: the same two cards to every agent.
+    this.set({
+      handNo, phase: "deal", caption: null,
+      dealer: { cards: [hand.dealerUp, hand.dealerHole], holeHidden: true, total: hand.dealerUp.value },
+      seats: this.state.seats.map((s) => ({
+        ...s, bet: hand.agents[s.seat].bet, cards: [...hand.dealt], total: handTotal(hand.dealt).total,
+        mood: "idle", badge: handTotal(hand.dealt).total === 21 ? "BLACKJACK" : null,
+        tone: handTotal(hand.dealt).total === 21 ? "good" : "neutral",
+      })),
+    });
+    await this.beat(1900, token, pace);
+
+    // Play: agents act in rounds; one agent's reasoning is shown per round.
+    const rounds = Math.max(...hand.agents.map((a) => a.steps.length));
+    for (let r = 0; r < rounds; r++) {
+      const acting = hand.agents.filter((a) => a.steps[r]);
+      const featured = acting.find((a) => a.seat === (handNo + r) % AGENTS.length) ?? acting[0];
+      this.set({
+        phase: "play",
+        caption: { seat: featured.seat, text: featured.steps[r].why },
+        seats: this.state.seats.map((s) => (hand.agents[s.seat].steps[r] ? { ...s, mood: "thinking", badge: null } : s)),
+      });
+      await this.beat(1500, token, pace);
+      this.seats((s) => {
+        const step = hand.agents[s.seat].steps[r];
+        if (!step) return null;
+        const bust = step.totalAfter > 21;
+        return {
+          cards: step.card ? [...s.cards, step.card] : s.cards,
+          total: step.totalAfter,
+          bet: step.move === "double" ? hand.agents[s.seat].bet : s.bet,
+          badge: bust ? "BUST" : step.move.toUpperCase(),
+          tone: bust || step.move === "surrender" ? "bad" : "neutral",
+          mood: bust ? "bust" : step.move === "surrender" ? "folded" : "idle",
+        };
+      });
+      await this.beat(850, token, pace);
+    }
+
+    // Dealer: turn the hole card, then draw to 17.
+    const shown = [hand.dealerUp, hand.dealerHole];
+    this.set({ phase: "dealer", caption: null, dealer: { cards: [...shown], holeHidden: false, total: handTotal(shown).total } });
+    await this.beat(900, token, pace);
+    for (const card of hand.dealerDraws) {
+      shown.push(card);
+      this.set({ dealer: { cards: [...shown], holeHidden: false, total: handTotal(shown).total } });
+      await this.beat(700, token, pace);
+    }
+
+    // Settle the hand.
+    hand.agents.forEach((a) => (chips[a.seat] += a.delta));
+    this.seats((s) => settleBadge(hand.agents[s.seat], chips[s.seat]));
+    this.set({ phase: "settle" });
+  }
+
+  /** A hand this page missed (it opened mid-table): take its result without the show. */
+  private skipHand(hand: HandResult, chips: number[], onFelt: boolean) {
+    hand.agents.forEach((a) => (chips[a.seat] += a.delta));
+    if (!onFelt) {
+      this.set({ handNo: hand.handNo, seats: this.state.seats.map((s) => ({ ...s, chips: chips[s.seat] })) });
+      return;
+    }
+    // The hand still on the table: lay it out as it ended.
+    const dealer = [hand.dealerUp, hand.dealerHole, ...hand.dealerDraws];
+    this.set({
+      handNo: hand.handNo, phase: "settle", caption: null,
+      dealer: { cards: dealer, holeHidden: false, total: hand.dealerTotal },
+      seats: this.state.seats.map((s) => {
+        const a = hand.agents[s.seat];
+        return { ...s, bet: a.bet, cards: [...a.cards], total: a.total, ...settleBadge(a, chips[s.seat]) };
+      }),
+    });
+  }
+
+  private crown(chips: number[]) {
+    const winner = ranking(chips)[0];
+    this.state = { ...this.state, winner };
+    this.set({
+      phase: "final", caption: null, bettingOpen: false, closesIn: 0,
+      seats: this.state.seats.map((s) => ({
+        ...s, cards: [], total: null, bet: 0,
+        mood: s.seat === winner ? "pleased" : "sour",
+        badge: s.seat === winner ? "WINNER" : null, tone: s.seat === winner ? "good" : "neutral",
+      })),
+      dealer: { cards: [], holeHidden: true, total: null },
+    });
+  }
+
+  // --- live table ---------------------------------------------------------------------
+
+  private dealerNow(): number {
+    return Date.now() + this.dealerClock;
+  }
+
+  /**
+   * Follow the dealer's table: its hands arrive on a fixed schedule and are shown
+   * as they come; everything about money is read from the chain by `LiveMarkets`.
+   */
+  private async followLive(token: Token, first: LiveFeed) {
+    // The Solana libraries are only downloaded when there is a live table to follow.
+    const { LiveMarkets: Markets, installedWallets, WALLET_LABEL } = await import("../live/markets");
+    if (token.cancelled) throw new Cancelled();
+    const markets = new Markets(() => this.publishLive());
+    this.markets = markets;
+    this.findWallets = () => installedWallets().map((kind) => ({ kind, label: WALLET_LABEL[kind] }));
+    this.walletChoices = this.findWallets();
+    markets.bind(first.config);
+    void markets.restore();
+
+    let feed = first;
+    let fresh = true;
+    let chips = AGENTS.map(() => STARTING_CHIPS);
+    let seen = 0; // hands taken from the feed so far
+    let watchedLast = false;
+    this.feedTable = null;
+    this.beginLiveTable(null);
+
+    for (;;) {
+      if (token.cancelled) throw new Cancelled();
+      const t = feed.table;
+      if (fresh) {
+        this.dealerClock = feed.now - Date.now();
+        markets.bind(feed.config);
+        if ((t?.tableId ?? null) !== (this.feedTable?.tableId ?? null)) {
+          // Another table (or none): clear the felt.
+          markets.closeTable();
+          chips = AGENTS.map(() => STARTING_CHIPS);
+          seen = 0;
+          watchedLast = false;
+          this.beginLiveTable(t);
+        }
+        this.feedTable = t;
+      }
+      if (t && fresh) {
+        if (t.closesAt) markets.setClock(t.endTs - (t.closesAt - this.dealerClock) / 1000);
+        if (t.status !== "creating" && t.status !== "failed") void markets.openTable(t.tableId);
+        while (seen < t.handCount) {
+          const hand = t.hands[seen - t.handsFrom];
+          if (!hand) break;
+          const newest = seen === t.handCount - 1;
+          const left = t.handMs - (this.dealerNow() - hand.at);
+          if (newest && left > t.handMs * 0.4) {
+            this.baseline = this.oddsView().map((o) => o.prob);
+            this.publishLive();
+            await this.showHand(hand.result, chips, token, handPace(hand.result, left));
+            watchedLast = hand.result.handNo === HANDS_PER_GAME;
+          } else {
+            this.skipHand(hand.result, chips, newest);
+          }
+          seen++;
+        }
+        // The table is over when its last hand has been watched to the end, or the dealer says so.
+        if (seen >= HANDS_PER_GAME && this.state.phase !== "final" && (watchedLast || t.ranking)) this.crown(chips);
+      }
+      this.publishLive();
+      await this.sleep(700, token);
+      try {
+        feed = await fetchFeed(this.feedTable?.tableId, seen);
+        fresh = true;
+        this.misses = 0;
+      } catch {
+        fresh = false;
+        this.misses += 1;
+      }
+    }
+  }
+
+  private beginLiveTable(t: LiveTable | null) {
+    this.tableNo += 1;
+    this.baseline = AGENTS.map(() => 0.25);
+    this.state = { ...this.state, winner: null };
+    this.set({
+      tableNo: this.tableNo, tableLabel: t ? t.tableId.toUpperCase() : "—", handNo: 0, phase: "lobby", seats: freshSeats(),
+      dealer: { cards: [], holeHidden: true, total: null }, caption: null, payout: null, bettingOpen: false,
+    });
+  }
+
+  /** Everything the HUD shows about money and the wallet, rebuilt from the chain side. */
+  private publishLive() {
+    const markets = this.markets;
+    const config = markets?.config;
+    if (!markets || !config) return;
+    const t = this.feedTable;
+    const { winner, handNo } = this.state;
+    const now = this.dealerNow();
+    const playing = t !== null && t.status === "live";
+    const bettingOpen = playing && markets.odds !== null && winner === null && handNo < HANDS_PER_GAME && now < t.closesAt - CLOSE_GUARD_MS;
+    const odds = this.oddsView();
+    const staked = odds.reduce((acc, o) => acc + o.cost, 0);
+    const paid = winner === null ? 0 : (markets.claimed ?? markets.sharesOf(winner));
+    const wallet = markets.wallet;
+    if (!wallet) {
+      // An extension wallet can announce itself after the page has loaded.
+      const found = this.findWallets();
+      if (found.length !== this.walletChoices.length) this.walletChoices = found;
+    }
+    this.set({
+      odds, bettingOpen, wallet: markets.balance,
+      closesIn: playing ? Math.max(0, Math.ceil((t.closesAt - now) / 1000)) : 0,
+      startsIn: playing ? Math.max(0, Math.ceil((t.firstHandAt - now) / 1000)) : 0,
+      payout: winner !== null && (staked > 0 || paid > 0) ? { staked, paid } : null,
+      live: {
+        status: t ? t.status : "idle",
+        message: t ? (t.error ?? t.progress) : null,
+        offline: this.misses > 6,
+        cluster: config.cluster,
+        symbol: config.collateralSymbol,
+        explorer: markets.explorer,
+        account: wallet ? { kind: wallet.kind, label: wallet.label, address: wallet.publicKey.toBase58(), sol: markets.sol } : null,
+        wallets: this.walletChoices,
+        busy: markets.busy,
+        faucet: config.faucet,
+        resolved: markets.resolved,
+        claimable: winner !== null && markets.resolved ? markets.sharesOf(winner) : 0,
+        claimed: markets.claimed,
+      },
+    });
+  }
+}
+
+/** How fast to play a hand so that it fits the time left in its slot (1 = the usual pace). */
+function handPace(hand: HandResult, leftMs: number): number {
+  const rounds = Math.max(...hand.agents.map((a) => a.steps.length));
+  const usual = 1900 + rounds * 2350 + 900 + hand.dealerDraws.length * 700 + 1500;
+  return Math.min(1, Math.max(0.2, leftMs / usual));
 }
 
 function settleBadge(a: AgentHand, chips: number): Partial<SeatView> {

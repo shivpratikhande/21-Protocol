@@ -1,0 +1,7 @@
+Yeti.gltf, Frog.gltf, Orc.gltf, Demon.gltf
+
+From "Ultimate Monsters" by Quaternius — https://quaternius.com/packs/ultimatemonsters.html
+Licence: CC0 1.0 Universal (public domain dedication)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The files are used as downloaded, unmodified.

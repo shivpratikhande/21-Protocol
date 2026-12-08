@@ -4,8 +4,8 @@
  *
  *   P(YES) = Phi((y - x) / L_eff)        L_eff = L_0 * sqrt(seconds until betting closes)
  *
- * The live build swaps this file for `@agent-arena/markets`, which reads the
- * same quantities from the real markets on Solana.
+ * A live table does not use this file: `src/live/markets.ts` reads the same
+ * quantities from the real markets on Solana through `@agent-arena/markets`.
  */
 import { capitalPhi, estimateSwapOutput, phi, phiInv, priceFromReserves } from "@pm-amm/sdk/math";
 

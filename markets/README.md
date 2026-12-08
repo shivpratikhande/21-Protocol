@@ -124,6 +124,66 @@ npm run arena -- odds --table 42 --watch
 npm run arena -- settle --table 42 --ranking 0,2,3,1
 ```
 
+### A live table: dealer service + watch page
+
+```bash
+npm run dealer
+```
+
+```bash
+cd ../app && npm install --legacy-peer-deps && npm run dev
+```
+
+Open http://localhost:5173. The page looks for the dealer on
+`http://localhost:8787` (`VITE_DEALER_URL` to change it); when it answers, the
+page leaves the play-money demo and follows the dealer's table instead:
+
+1. **Open a Table** asks the dealer to create the table's pm-AMM markets (about
+   20 s). Betting is open from then until the final hand, 5 min 45 s later:
+   the pm-AMM's 300 s minimum market life sets the length of a table.
+2. **Play as Guest** makes a throwaway devnet wallet in the browser and has the
+   dealer's faucet fill it (0.03 SOL, 100 test USDC). Phantom, Solflare and
+   Backpack are offered when installed (set the wallet to devnet).
+3. Odds, the bet quote, balances and positions are read from the chain; a bet, a
+   cash-out and a claim are each one transaction signed by the bettor's wallet.
+4. The dealer deals the final hand only after the cluster clock has passed the
+   markets' `end_ts`, then resolves the winner group and pulls the house
+   liquidity back. Winners press **Claim**.
+
+What runs where:
+
+| | |
+|---|---|
+| [scripts/dealer.ts](scripts/dealer.ts) | the game clock and the arena wallet: creates markets, publishes hands (`GET /table`), settles, unwinds; `POST /faucet` for test funds |
+| [../app/src/live/feed.ts](../app/src/live/feed.ts) | the feed's wire format, shared by dealer and page |
+| [../app/src/live/markets.ts](../app/src/live/markets.ts) | the page's chain side: finds the markets from (authority, table id), watches odds, signs bets |
+| [../app/src/live/wallet.ts](../app/src/live/wallet.ts) | guest and extension wallets |
+
+The dealer also runs a **market-maker bot** (its own wallet, `--no-crowd` to
+turn it off). After each hand it estimates every agent's chance of winning by
+replaying the rest of the table with throwaway decks, and trades the pools
+toward that. Its trades are ordinary swaps; without it, odds would only move
+when a viewer bets. It never sees the real deck. Its float is refilled from the
+arena wallet when a one-sided table uses it up.
+
+The bot trades against the house's own pools, so what it wins comes out of the
+seeded liquidity. On a one-sided devnet table the pools returned 1,283 of the
+1,600 test USDC seeded while the bot's wallet grew by about as much. With real
+collateral, any bettor who prices the table better than the pool takes that
+from the liquidity provider in the same way.
+
+**Fair deck.** Each hand is shuffled from `sha256(seed : hand number)`. The feed
+carries `sha256(seed)` from the start and the seed itself after settlement, so
+the whole table can be replayed and checked against the result written on chain.
+
+Dealer options: `--port 8787`, `--liquidity 400` (collateral seeded per agent
+pool), `--hand-secs 12`, `--no-crowd`. Environment: `DEALER_ORIGINS` (extra
+browser origins allowed to call it, comma-separated; localhost always is) and
+`ARENA_PUBLIC_RPC_URL` (the RPC endpoint handed to browsers; the dealer's own
+`ARENA_RPC_URL` is never sent). The dealer keeps the running table's seed in
+`.keys/dealer-table.json` and resumes that table if it is restarted. It is a
+devnet service: there is no authentication on `POST /table` or `/faucet`.
+
 ### Configuration
 
 | Variable | Default | |
@@ -196,8 +256,9 @@ await unwindHouseLiquidity(arena, table);
   therefore runs on a fixed clock of five minutes or more, and per-hand markets
   ("will Gamma bust on hand 8?") are not possible on the pm-AMM today.
 - **Legs are independent pools.** Their YES prices need not sum to 1. We display
-  normalised win probabilities (`winProbability`); a keeper that arbitrages the
-  legs back into line is future work.
+  normalised win probabilities (`winProbability`), while a bet fills at the
+  pool's own price (the bet slip quotes that). The dealer's market-maker bot
+  pulls each leg toward its fair value, which keeps the sum close to 1.
 - **No refund path.** A cancelled game can only be voided by resolving every leg
   to NO (`voidTable`); the arena then refunds bettors from the liquidity it
   recovers.
@@ -219,4 +280,4 @@ await unwindHouseLiquidity(arena, table);
 | [src/settle.ts](src/settle.ts) | resolve from the game result, void, recover liquidity |
 | [src/ledger.ts](src/ledger.ts) | Postgres bet ledger indexed from chain; traction stats |
 | [src/node.ts](src/node.ts) | keypair loading and a rate-paced RPC connection for Node |
-| [scripts/](scripts/) | CLI, offline self-test, devnet end-to-end run |
+| [scripts/](scripts/) | CLI, offline self-test, devnet end-to-end run, dealer service for live tables |

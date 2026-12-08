@@ -22,7 +22,7 @@ import {
   priceFromReserves,
   SWAP_FEE_BPS,
 } from "@pm-amm/sdk";
-import { Arena } from "./client";
+import { Arena, arenaNow } from "./client";
 import { USDC_UNIT } from "./config";
 import { fetchTableAccounts, TableMarkets } from "./tableMarkets";
 
@@ -80,6 +80,25 @@ export function snapshotMarket(market: PublicKey, m: MarketAccount, now: number 
     open: !resolved && secondsLeft > 0 && lZero > 0,
     resolved,
     winningSide,
+  };
+}
+
+/**
+ * The same pool a little later: liquidity has decayed and the reserves with it,
+ * the price has not moved. Lets a page keep quoting between two reads of the chain.
+ */
+export function snapshotAt<S extends MarketSnapshot>(s: S, now: number): S {
+  if (s.resolved || s.lEff <= 0) return s;
+  const secondsLeft = Math.max(s.endTs - now, 0);
+  const scale = Math.sqrt(Math.max(s.endTs - now, 1) / Math.max(s.secondsLeft, 1));
+  return {
+    ...s,
+    secondsLeft,
+    lEff: s.lEff * scale,
+    reserveYes: s.reserveYes * scale,
+    reserveNo: s.reserveNo * scale,
+    poolValueUsdc: s.poolValueUsdc * scale,
+    open: s.open && secondsLeft > 0,
   };
 }
 
@@ -180,8 +199,12 @@ export interface TableOdds {
   headToHead: (MarketSnapshot & { a: number; b: number })[];
 }
 
-export async function getTableOdds(arena: Arena, table: TableMarkets, now: number = nowSecs()): Promise<TableOdds> {
-  const accounts = await fetchTableAccounts(arena, table);
+/** A table's odds from its market accounts (legs first, then head-to-heads). */
+function oddsFromAccounts(
+  table: TableMarkets,
+  accounts: { legs: (MarketAccount | null)[]; headToHead: (MarketAccount | null)[] },
+  now: number,
+): TableOdds {
   const legs = table.legs.map((leg, i) => {
     const m = accounts.legs[i];
     if (!m) throw new Error(`leg market for seat ${leg.seat} not found on chain`);
@@ -202,9 +225,17 @@ export async function getTableOdds(arena: Arena, table: TableMarkets, now: numbe
   };
 }
 
+export async function getTableOdds(arena: Arena, table: TableMarkets, now: number = arenaNow(arena)): Promise<TableOdds> {
+  return oddsFromAccounts(table, await fetchTableAccounts(arena, table), now);
+}
+
 /**
  * Live odds for the watch page: calls `onOdds` now and again whenever any of the
  * table's pools changes on chain. Returns an unsubscribe function.
+ *
+ * The table is read once; after that each update is decoded from the account
+ * data the RPC node pushes with the notification, so following a busy table
+ * costs no further requests.
  */
 export function watchTableOdds(
   arena: Arena,
@@ -213,32 +244,37 @@ export function watchTableOdds(
   onError: (err: unknown) => void = () => {},
 ): () => void {
   let stopped = false;
-  let pending = false;
-  let dirty = false;
-  const refresh = async () => {
-    if (stopped) return;
-    if (pending) {
-      dirty = true;
-      return;
-    }
-    pending = true;
+  let accounts: { legs: (MarketAccount | null)[]; headToHead: (MarketAccount | null)[] } | null = null;
+  const emit = () => {
+    if (stopped || !accounts) return;
     try {
-      const odds = await getTableOdds(arena, table);
-      if (!stopped) onOdds(odds);
+      onOdds(oddsFromAccounts(table, accounts, arenaNow(arena)));
     } catch (err) {
       onError(err);
-    } finally {
-      pending = false;
-      if (dirty) {
-        dirty = false;
-        void refresh();
-      }
     }
   };
-  const subs = [...table.legs.map((l) => l.market), ...table.headToHead.map((h) => h.market)].map((m) =>
-    arena.connection.onAccountChange(m, () => void refresh(), "confirmed"),
-  );
-  void refresh();
+  const follow = (market: PublicKey, store: (m: MarketAccount) => void) =>
+    arena.connection.onAccountChange(
+      market,
+      (info) => {
+        if (!accounts) return; // the first read is still on its way and will see this change
+        try {
+          store(arena.pm.program.coder.accounts.decode("market", info.data) as MarketAccount);
+          emit();
+        } catch (err) {
+          onError(err);
+        }
+      },
+      "confirmed",
+    );
+  const subs = [
+    ...table.legs.map((l, i) => follow(l.market, (m) => (accounts!.legs[i] = m))),
+    ...table.headToHead.map((h, i) => follow(h.market, (m) => (accounts!.headToHead[i] = m))),
+  ];
+  fetchTableAccounts(arena, table).then((first) => {
+    accounts = first;
+    emit();
+  }, onError);
   return () => {
     stopped = true;
     for (const id of subs) void arena.connection.removeAccountChangeListener(id);

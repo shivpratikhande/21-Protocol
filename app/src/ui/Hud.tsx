@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { HANDS_PER_GAME, type Card } from "../game/blackjack";
-import { arena, PLAY_S, type ArenaState, type Phase } from "../game/store";
+import { arena, type ArenaState, type LiveView, type Phase, type Receipt } from "../game/store";
 import { Corners, Crown, GoldDefs, Laurel } from "./ornaments";
 
 const PHASE_LABEL: Record<Phase, string> = {
@@ -32,6 +32,34 @@ const cents = (p: number) => `${(p * 100).toFixed(1)}¢`;
 const chipsText = (n: number) => Math.round(n).toLocaleString("en-US");
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const accent = (color: string) => ({ "--c": color }) as CSSProperties;
+const shortKey = (address: string) => `${address.slice(0, 4)}…${address.slice(-4)}`;
+
+/** The banner while a live table is not being played: nothing open yet, markets opening, or a failure. */
+function LiveBanner({ live, onOpen }: { live: LiveView; onOpen: () => void }) {
+  if (live.status === "creating") {
+    return (
+      <div className="banner">
+        <b>Opening Table</b>
+        <span>
+          {live.message ?? "Creating the table's markets on Solana"}…<span className="banner-more"> Betting opens in about half a minute.</span>
+        </span>
+      </div>
+    );
+  }
+  if (live.status !== "idle" && live.status !== "failed") return null;
+  return (
+    <div className="banner">
+      <b>{live.status === "failed" ? "Table Stopped" : "Live Table"}</b>
+      <span>
+        {live.status === "failed" ? (live.message ?? "The dealer could not finish this table.") : "No table is open."}
+        <span className="banner-more"> A new table gets its own pm-AMM markets on Solana {live.cluster}.</span>
+      </span>
+      <button type="button" className="banner-go" onClick={onOpen}>
+        Open a Table
+      </button>
+    </div>
+  );
+}
 
 function Hand({ cards, total }: { cards: Card[]; total: number | null }) {
   if (cards.length === 0) return <span className="hand-empty">waiting for cards</span>;
@@ -70,9 +98,9 @@ interface HudProps {
 }
 
 export function Hud({ state, selected, onSelect }: HudProps) {
-  const { seats, odds, phase, handNo, tableNo, bettingOpen, closesIn, wallet, caption, winner, payout } = state;
+  const { seats, odds, phase, handNo, tableNo, tableLabel, bettingOpen, closesIn, startsIn, wallet, caption, winner, payout, live } = state;
   const [stake, setStake] = useState("10");
-  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [note, setNote] = useState<{ ok: boolean; text: string; link?: string } | null>(null);
 
   // Odds history for the sparklines, restarted with each table.
   const history = useRef<{ table: number; points: number[][] }>({ table: -1, points: seats.map(() => []) });
@@ -90,7 +118,7 @@ export function Hud({ state, selected, onSelect }: HudProps) {
 
   useEffect(() => {
     if (!note) return;
-    const id = setTimeout(() => setNote(null), 4200);
+    const id = setTimeout(() => setNote(null), note.link ? 12_000 : 4200);
     return () => clearTimeout(id);
   }, [note]);
 
@@ -101,16 +129,18 @@ export function Hud({ state, selected, onSelect }: HudProps) {
   const order = [...seats].sort((a, b) => b.chips - a.chips || a.seat - b.seat).map((s) => s.seat);
   // The crown goes to whoever is strictly ahead; nobody wears it while the table is level.
   const leader = phase === "final" && winner !== null ? winner : seats[order[0]].chips > seats[order[1]].chips ? order[0] : null;
-  const lobbyLeft = Math.max(0, Math.ceil(closesIn - PLAY_S));
+  const unit = live ? live.symbol : "USDC";
+  /** A live table that is not taking bets yet: none open, markets opening, or still being read from the chain. */
+  const waiting = live !== null && phase === "lobby" && !bettingOpen;
+  const account = live?.account ?? null;
+  const busy = live?.busy ?? null;
 
-  const place = () => {
-    const r = arena.bet(selected, amount);
-    setNote({ ok: r.ok, text: r.message });
+  /** Run a wallet action and show what came of it on the bet slip. */
+  const run = (action: Promise<Receipt>) => {
+    void action.then((r) => setNote({ ok: r.ok, text: r.message, link: r.link }));
   };
-  const cashOut = (seat: number) => {
-    const r = arena.cashOut(seat);
-    setNote({ ok: r.ok, text: r.message });
-  };
+  const place = () => run(arena.bet(selected, amount));
+  const cashOut = (seat: number) => run(arena.cashOut(seat));
 
   return (
     <div className="hud">
@@ -118,7 +148,17 @@ export function Hud({ state, selected, onSelect }: HudProps) {
       <header className="top">
         <div className="brand">
           <span className="brand-mark">Agent Arena</span>
-          <span className="brand-sub">Table #{tableNo} · Duplicate Blackjack</span>
+          <span className="brand-sub">
+            {tableLabel === "—" ? null : live?.explorer ? (
+              <a href={live.explorer} target="_blank" rel="noreferrer" title="This table's winner market on Solscan">
+                Table #{tableLabel} ↗
+              </a>
+            ) : (
+              `Table #${tableLabel}`
+            )}
+            {tableLabel === "—" ? "" : " · "}
+            {live ? `Live on Solana ${live.cluster}` : "Duplicate Blackjack"}
+          </span>
         </div>
         <div className="status">
           <span className="live">
@@ -133,21 +173,32 @@ export function Hud({ state, selected, onSelect }: HudProps) {
               <i key={i} className={i < handNo - 1 || phase === "final" ? "is-done" : i === handNo - 1 ? "is-now" : ""} />
             ))}
           </span>
-          <span className="phase">{PHASE_LABEL[phase]}</span>
+          <span className="phase">
+            {waiting && live?.status === "failed" ? "Table Stopped" : waiting && live?.status === "idle" ? "No Table" : PHASE_LABEL[phase]}
+          </span>
         </div>
       </header>
 
-      {phase === "lobby" ? (
+      {live?.offline && phase !== "final" ? (
+        <div className="banner">
+          <b>Dealer Offline</b>
+          <span>
+            The table feed stopped answering. Retrying…<span className="banner-more"> Your bets are safe on Solana.</span>
+          </span>
+        </div>
+      ) : phase !== "lobby" ? null : live && live.status !== "live" ? (
+        <LiveBanner live={live} onOpen={() => run(arena.openTable())} />
+      ) : (
         <div className="banner">
           <b>New Table</b>
           <span>
-            First hand in {clock(lobbyLeft)}.
+            First hand in {clock(startsIn)}.
             <span className="banner-more"> All four agents get the same cards, so every agent opens at 25%.</span>
           </span>
         </div>
-      ) : null}
+      )}
 
-      {caption ? (
+      {caption && !live?.offline ? (
         <div key={`${handNo}-${caption.seat}-${caption.text}`} className="caption" style={accent(seats[caption.seat].color)}>
           <span className="caption-who">{seats[caption.seat].name}</span>
           <p>“{caption.text}”</p>
@@ -164,7 +215,16 @@ export function Hud({ state, selected, onSelect }: HudProps) {
           </div>
           <Corners />
           <Crown className="final-crown" />
-          <span className="final-kicker">Table #{tableNo} · Final</span>
+          <span className="final-kicker">
+            {live?.explorer ? (
+              <a href={live.explorer} target="_blank" rel="noreferrer" title="This table's winner market on Solscan">
+                Table #{tableLabel} ↗
+              </a>
+            ) : (
+              `Table #${tableLabel}`
+            )}
+            {" · Final"}
+          </span>
           <div className="final-name">
             <Laurel />
             <h2>{seats[winner].name}</h2>
@@ -184,7 +244,7 @@ export function Hud({ state, selected, onSelect }: HudProps) {
           </ol>
           {payout ? (
             <p className={payout.paid >= payout.staked ? "final-pay is-up" : "final-pay is-down"}>
-              You staked {money(payout.staked)} · paid {money(payout.paid)}
+              You staked {money(payout.staked)} · {live && live.claimed === null ? "won" : "paid"} {money(payout.paid)}
               <b>
                 {payout.paid >= payout.staked ? "+" : "−"}
                 {money(Math.abs(payout.paid - payout.staked))}
@@ -193,7 +253,26 @@ export function Hud({ state, selected, onSelect }: HudProps) {
           ) : (
             <p className="final-pay">You had no bets on this table.</p>
           )}
-          <span className="final-next">Next table is being seated…</span>
+          {live ? (
+            <div className="final-live">
+              {live.claimable > 0 ? (
+                <button type="button" className="final-claim" disabled={busy !== null} onClick={() => run(arena.claim())}>
+                  {busy ?? `Claim ${money(live.claimable)} ${unit}`}
+                </button>
+              ) : (
+                <span className={live.resolved ? "final-chain is-done" : "final-chain"}>
+                  {live.claimed !== null ? "Paid to your wallet" : live.resolved ? "Settled on Solana" : "Writing the result to Solana…"}
+                </span>
+              )}
+              {live.status === "settled" || live.status === "failed" ? (
+                <button type="button" className="final-open" onClick={() => run(arena.openTable())}>
+                  Open the Next Table
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <span className="final-next">Next table is being seated…</span>
+          )}
         </div>
       ) : null}
 
@@ -208,10 +287,18 @@ export function Hud({ state, selected, onSelect }: HudProps) {
             <i />
           </span>
           <div className="head-row">
-            <p>{bettingOpen ? "Betting closes when the final hand is dealt." : phase === "final" ? "Winning shares paid 1.00 each." : "Betting closed. Winning shares pay 1.00."}</p>
+            <p>
+              {waiting
+                ? "Betting opens when the table's markets are live on Solana."
+                : bettingOpen
+                  ? "Betting closes when the final hand is dealt."
+                  : phase === "final"
+                    ? "Winning shares paid 1.00 each."
+                    : "Betting closed. Winning shares pay 1.00."}
+            </p>
             <div className={bettingOpen ? "timer" : "timer is-closed"}>
-              {bettingOpen ? clock(closesIn) : "Closed"}
-              <small>{bettingOpen ? "To Close" : phase === "final" ? "Settled" : "Final Hand"}</small>
+              {bettingOpen ? clock(closesIn) : waiting ? "—" : "Closed"}
+              <small>{bettingOpen ? "To Close" : waiting ? (live?.status === "idle" ? "No Table" : live?.status === "failed" ? "Stopped" : "Opening") : phase === "final" ? "Settled" : "Final Hand"}</small>
             </div>
           </div>
         </div>
@@ -254,12 +341,12 @@ export function Hud({ state, selected, onSelect }: HudProps) {
                     <span>
                       <i className="you">You</i>
                       <span className="pos-detail">
-                        <b>{o.shares.toFixed(2)}</b> shares · paid {money(o.cost)} ·{" "}
+                        <b>{o.shares.toFixed(2)}</b> shares · {o.cost > 0 ? `paid ${money(o.cost)} · ` : ""}
                       </span>
                       now <b className={o.value >= o.cost ? "is-up" : "is-down"}>{money(o.value)}</b>
                     </span>
                     {bettingOpen ? (
-                      <button type="button" onClick={() => cashOut(s.seat)}>
+                      <button type="button" disabled={busy !== null} onClick={() => cashOut(s.seat)}>
                         Cash out
                       </button>
                     ) : null}
@@ -276,10 +363,25 @@ export function Hud({ state, selected, onSelect }: HudProps) {
               Bet On <b>{sel.name}</b> To Win
             </span>
             <span className="wallet">
-              {money(wallet)} <small>Play USDC</small>
+              {live && !account ? "—" : money(wallet)} <small>{live ? unit : "Play USDC"}</small>
             </span>
           </div>
-          {bettingOpen ? (
+          {live && !account ? (
+            <div className="connect">
+              <p>Bets at this table are real transactions on Solana {live.cluster}. Choose a wallet to play.</p>
+              <div className="connect-row">
+                <button type="button" className="place" disabled={busy !== null} onClick={() => run(arena.connect("guest"))}>
+                  {busy ?? "Play as Guest"}
+                </button>
+                {live.wallets.map((w) => (
+                  <button key={w.kind} type="button" className="connect-alt" disabled={busy !== null} onClick={() => run(arena.connect(w.kind))}>
+                    {w.label}
+                  </button>
+                ))}
+              </div>
+              <small>A guest wallet lives in this browser and is filled with test funds.</small>
+            </div>
+          ) : bettingOpen ? (
             <>
               <div className="stake">
                 <label className="stake-input">
@@ -289,7 +391,7 @@ export function Hud({ state, selected, onSelect }: HudProps) {
                     value={stake}
                     onChange={(e) => setStake(e.target.value.replace(/[^0-9.]/g, "").slice(0, 8))}
                   />
-                  <span>USDC</span>
+                  <span>{unit}</span>
                 </label>
                 <div className="presets">
                   {CHIPS.map((c) => (
@@ -327,23 +429,67 @@ export function Hud({ state, selected, onSelect }: HudProps) {
                   </dd>
                 </div>
               </dl>
-              <button type="button" className="place" disabled={!quote || tooMuch} onClick={place}>
-                {tooMuch ? "Not Enough Balance" : `Bet ${quote ? money(amount) : ""} on ${sel.name}`}
+              <button type="button" className="place" disabled={!quote || tooMuch || busy !== null} onClick={place}>
+                {busy ?? (tooMuch ? "Not Enough Balance" : `Bet ${quote ? money(amount) : ""} on ${sel.name}`)}
               </button>
             </>
           ) : (
             <p className="slip-closed">
               {phase === "final"
-                ? "This table is settled. A new one opens in a moment."
-                : "Betting is closed for this table. Open bets settle when the final hand ends: each winning share pays 1.00."}
+                ? live
+                  ? live.resolved
+                    ? "This table is settled on Solana. Each winning share pays 1.00."
+                    : "This table is over. Winning shares pay 1.00 each once the result is on Solana."
+                  : "This table is settled. A new one opens in a moment."
+                : live && live.status !== "live" && live.status !== "settling"
+                  ? "Betting opens as soon as a table's markets are live."
+                  : live && phase === "lobby"
+                    ? "Reading this table's markets from Solana…"
+                    : "Betting is closed for this table. Open bets settle when the final hand ends: each winning share pays 1.00."}
             </p>
           )}
-          {note ? <p className={note.ok ? "note is-ok" : "note is-err"}>{note.text}</p> : null}
+          {note ? (
+            <p className={note.ok ? "note is-ok" : "note is-err"}>
+              {note.text}
+              {note.link ? (
+                <a href={note.link} target="_blank" rel="noreferrer">
+                  View transaction ↗
+                </a>
+              ) : null}
+            </p>
+          ) : null}
         </section>
 
-        <footer className="demo-note">
-          <b>Demo Table</b> Play money · odds follow the pm-AMM curve
-        </footer>
+        {live && account ? (
+          <footer className="account">
+            <span title={`${account.address} · ${account.sol.toFixed(4)} SOL`}>
+              <b>{account.label}</b> {shortKey(account.address)}
+              {account.sol < 0.008 ? <em> · low on SOL</em> : null}
+            </span>
+            <span className="account-actions">
+              {live.faucet ? (
+                <button type="button" disabled={busy !== null} onClick={() => run(arena.faucet())}>
+                  Test Funds
+                </button>
+              ) : null}
+              <button type="button" disabled={busy !== null} onClick={() => void arena.disconnect()}>
+                Disconnect
+              </button>
+            </span>
+          </footer>
+        ) : (
+          <footer className="demo-note">
+            {live ? (
+              <>
+                <b>Live · {live.cluster}</b> Odds and bets are pm-AMM markets on Solana
+              </>
+            ) : (
+              <>
+                <b>Demo Table</b> Play money · odds follow the pm-AMM curve
+              </>
+            )}
+          </footer>
+        )}
       </aside>
     </div>
   );
