@@ -44,8 +44,21 @@
  * settlement, so anyone can replay the table and check the result that was
  * written to the pm-AMM.
  *
- * The game here is the built-in strategy agents. When the real agent runtime
- * arrives it replaces `deal()`; the market side stays as it is.
+ * Who plays: the dealer also runs the agent gateway (scripts/agents/gateway.ts,
+ * --agents-port, default 8790), the one MCP link agents play through. A paid seat
+ * is played by the agent that paid for it: the payment's memo names the agent's
+ * public id, and it must come from the payout wallet registered with that agent's
+ * key. Each hand is still shuffled from sha256(seed : hand number) before anyone is
+ * asked; agents bet and move (--agent-decision-secs each, default 15); a missed
+ * deadline plays the last stake or the best-EV move, and a seat with no agent (a
+ * house table, or an agent that never connects) is played by the built-in strategy.
+ * Every answer is saved as it comes, so a restarted dealer replays a hand in play
+ * instead of asking again about cards that may have been seen.
+ *
+ * Fairness with slow players: hands are dealt as fast as they are played, never
+ * before their slot. The first hand after the lock is never dealt before the
+ * cluster clock has passed end_ts, however long the hands before it took, and
+ * during a hand an agent sees only its own cards.
  *
  * This is a devnet service: POST /table and /faucet are open to anyone who can
  * reach the port. Put authentication in front before it handles real money.
@@ -71,7 +84,10 @@ import { createHash, randomBytes } from "crypto";
 import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
-import { AGENTS, HANDS_PER_GAME, playHand, ranking, rng, STARTING_CHIPS } from "../../app/src/game/blackjack";
+import { AGENTS, type DealMode, HANDS_PER_GAME, housePlayer, playHand, ranking, rng, STARTING_CHIPS } from "../../app/src/game/blackjack";
+import { AgentGateway } from "./agents/gateway";
+import { seatPaymentProblem } from "./agents/keys";
+import { type HandRecord, Room } from "./agents/room";
 import type {
   FaucetGrant,
   LiveConfig,
@@ -137,6 +153,10 @@ const LOBBY_MS = 30_000;
 const BET_HAND_MAX_MS = 30_000;
 /** A table's four markets cost about 0.115 SOL in rent and fees; do not start one with less than this. */
 const TABLE_SOL = 0.13;
+/** After a hand is published, the next one waits at least this long: time for agents and watchers to see it. */
+const AGENT_GAP_MS = 3_000;
+/** House strategies get a random stream of their own per hand and seat, cut from the hand's seed. */
+const HOUSE_SALT = 0x9e3779b1;
 
 const FAUCET_SOL = 0.03; // rent for a bettor's outcome-token accounts, plus fees
 const FAUCET_SOL_FLOOR = 0.012;
@@ -253,6 +273,12 @@ interface Options {
   seatWaitMs: number;
   /** Prize per finishing place, in seat fees. */
   prize: number[];
+  /** How tables are dealt: classic (each seat its own cards) or duplicate. */
+  mode: DealMode;
+  /** Time an agent has for each bet or move at a paid table. */
+  agentDecisionMs: number;
+  /** What a hand with agents is expected to take while betting is open: sizes the betting window. */
+  agentHandMs: number;
 }
 
 /** A paid seat: `signature` is the seat-fee payment that took it. */
@@ -285,6 +311,14 @@ interface Saved {
   payout?: LivePayout | null;
   /** The transaction that sent every seat fee back, when the table never produced a result. */
   refund?: string | null;
+  /**
+   * The hands played so far, and every answer given in the hand in play. Missing in
+   * a state file from before agents played: those tables are dealt as they were
+   * then, by replaying the built-in strategies from the seed.
+   */
+  hands?: LiveHand[];
+  pending?: HandRecord | null;
+  mode?: DealMode;
 }
 
 interface Running {
@@ -314,6 +348,13 @@ interface Running {
   refund: string | null;
   /** How far the table got, as last written to the state file. */
   stage: Stage;
+  mode: DealMode;
+  /** The agents' room: where agents play this table's hands (scripts/agents/room.ts). */
+  room: Room | null;
+  /** Answers given so far in the hand being played. */
+  pending: HandRecord | null;
+  /** A table from a state file written before agents played: dealt by replaying the built-in strategies. */
+  legacy: boolean;
 }
 
 /** How long hand `n` has the table to itself: longer while betting is open. */
@@ -348,6 +389,8 @@ class Dealer {
     private readonly opts: Options,
     private readonly config: ArenaConfig,
     private readonly house: Keypair,
+    /** Where agents play. Null: no gateway, and the built-in strategies play every seat. */
+    private readonly gateway: AgentGateway | null,
   ) {
     this.conn = createConnection(config); // one paced connection for everything the dealer sends
     this.arena = arenaFromKeypair(house, config, this.conn);
@@ -475,6 +518,7 @@ class Dealer {
       liquidity: t.liquidity, stage,
       seatFee: t.seatFee, prize: t.prize, seats: t.seats, seatingUntil: t.seatingUntil, refunded: t.refunded, payout: t.payout,
       refund: t.refund,
+      ...(t.legacy ? {} : { hands: t.hands, pending: t.pending, mode: t.mode }),
     };
     fs.mkdirSync(KEYS_DIR, { recursive: true });
     fs.writeFileSync(STATE_FILE, JSON.stringify(saved), { mode: 0o600 });
@@ -491,7 +535,14 @@ class Dealer {
       liquidity: saved.liquidity, seatFee: saved.seatFee ?? 0, prize: saved.prize ?? this.opts.prize,
       seats: saved.seats ?? [], seatingUntil: saved.seatingUntil ?? 0, refunded: saved.refunded ?? [], payout: saved.payout ?? null,
       refund: saved.refund ?? null, stage: saved.stage,
+      mode: saved.mode ?? "duplicate", pending: saved.pending ?? null,
     });
+    // A table that reached the markets before agents played keeps being dealt the old way.
+    t.legacy = saved.stage !== "seating" && saved.stage !== "creating" && !saved.hands;
+    if (saved.hands) {
+      t.hands = saved.hands;
+      for (const h of t.hands) for (const a of h.result.agents) t.chips[a.seat] += a.delta;
+    }
     if (saved.stage === "seating") {
       this.table = t;
       t.status = "seating";
@@ -517,7 +568,7 @@ class Dealer {
     Object.assign(t, { markets, status: "live", progress: null });
     this.table = t;
     if (accounts.legs.every((m) => m!.resolved)) {
-      for (let n = 1; n <= HANDS; n++) this.deal(t, n, dueAt(t, n));
+      if (t.legacy) for (let n = 1; n <= HANDS; n++) this.dealLegacy(t, n, dueAt(t, n));
       t.ranking = ranking(t.chips, tieDraw(t.secret));
       t.status = "settled";
       log(`table ${t.tableId} from the last run is settled: ${this.nameOf(t, t.ranking[0])} won`);
@@ -525,7 +576,8 @@ class Dealer {
       if (saved.stage !== "done") this.background = this.unwind(t);
       return;
     }
-    log(`resuming table ${t.tableId}`);
+    log(`resuming table ${t.tableId}${t.legacy ? " (dealt the old way: it started before agents played)" : ` after hand ${t.hands.length}`}`);
+    if (!t.legacy) this.openRoom(t);
     void this.play(t).catch((err) => this.fail(t, err));
   }
 
@@ -538,7 +590,32 @@ class Dealer {
       betHandMs: this.opts.handMs, liquidity: this.opts.liquidity,
       markets: null, chips: AGENTS.map(() => STARTING_CHIPS), hands: [], ranking: null, crowdTrades: 0,
       seatFee: 0, prize: this.opts.prize, seats: [], seatingUntil: 0, refunded: [], payout: null, refund: null, stage: "creating",
+      mode: this.opts.mode, room: null, pending: null, legacy: false,
     };
+  }
+
+  /**
+   * The table's room at the agent gateway: each paid seat is its agent's (by the
+   * key registered for its agent id), every other seat the house's. Hands already
+   * played (after a restart) are put back first.
+   */
+  private openRoom(t: Running): Room {
+    const seats = AGENTS.map((a) => {
+      const paid = t.seats.find((s) => s.seat === a.seat);
+      if (!paid || !this.gateway) return null;
+      const k = this.gateway.keyByAgentId(paid.agentId);
+      if (!k) log(`table ${t.tableId}: no key for agent ${paid.agentId} any more; the house plays ${a.name}`);
+      return k ? { key: k.key, name: paid.name } : null;
+    });
+    const spec = { tableId: t.tableId, seats, seatFee: t.seatFee, symbol: this.symbol, decisionMs: this.opts.agentDecisionMs, mode: t.mode };
+    // Without a gateway nobody can connect: the same room, played by the house in every seat.
+    const room = this.gateway
+      ? this.gateway.openPaidRoom(spec)
+      : new Room({ id: spec.tableId, mode: spec.mode, decisionMs: spec.decisionMs, lobbyMs: 0, idleMs: 0, paid: { tableId: spec.tableId, seats, seatFee: spec.seatFee, symbol: spec.symbol } });
+    room.restore(t.hands.map((h) => h.result));
+    room.startsAt = t.firstHandAt;
+    t.room = room;
+    return room;
   }
 
   /** The name shown for a seat: the agent that paid for it, or the built-in agent of a house table. */
@@ -577,6 +654,7 @@ class Dealer {
     t.status = "failed";
     t.progress = null;
     t.error = brief(err);
+    t.room?.close(); // agents waiting at the table are told it is over
     log(`table ${t.tableId} FAILED: ${t.error}`);
     if (t.markets && t.ranking) log(`  finish it by hand: npm run arena -- settle --table ${t.tableId} --ranking ${t.ranking.join(",")}`);
     // No result, no prize: the seat fees go back. With a result, the prize waits for the settlement.
@@ -698,6 +776,11 @@ class Dealer {
     };
     if (t.status !== "seating") return turnAway(t.seats.length >= AGENTS.length ? "This table is full." : "This table is no longer seating.");
     if (pay.amountRaw !== feeRaw) return turnAway(`The seat fee is ${t.seatFee} ${this.symbol}.`);
+    // The seat goes to the agent the memo names, and only when its own owner paid for it.
+    if (this.gateway) {
+      const problem = seatPaymentProblem(this.gateway.keyByAgentId(agentId), pay.owner);
+      if (problem) return turnAway(problem);
+    }
     if (t.seats.some((s) => s.agentId === agentId)) return turnAway("That agent already has a seat.");
     // A name can be changed and sent again with the same payment, so this one is not refunded.
     if (t.seats.some((s) => s.name.toLowerCase() === name.toLowerCase())) throw new HttpError(409, `Another agent at this table is called ${name}. Send the same payment with another name.`);
@@ -760,8 +843,13 @@ class Dealer {
     }
     await this.topUpCrowd();
 
+    // Agents get their room now, so a seated agent can see its table is about to start.
+    if (!t.room) this.openRoom(t);
     await this.syncClock();
-    t.endTs = arenaNow(this.arena) + OPEN_SECS;
+    // With agents at the table, the window also fits the first hands at the agents' expected pace.
+    const agents = t.seats.length > 0 && !!this.gateway;
+    const paced = Math.ceil((LOBBY_MS + t.lockAfter * this.opts.agentHandMs) / 1000) + CREATE_MARGIN_SECS + 25;
+    t.endTs = arenaNow(this.arena) + (agents ? Math.max(OPEN_SECS, paced) : OPEN_SECS);
     t.closesAt = Math.round((t.endTs - (this.arena.clockSkew ?? 0)) * 1000);
     t.firstHandAt = dueAt(t, 1);
     this.save(t, "creating");
@@ -789,28 +877,78 @@ class Dealer {
     await this.play(t);
   }
 
-  /** Deal hand `n`: shuffle from the seed, let the agents play it, publish it. */
-  private deal(t: Running, n: number, at: number): void {
+  /**
+   * Hand `n` of a table from before agents played: the built-in strategies, replayed
+   * from the seed exactly as that dealer dealt it.
+   */
+  private dealLegacy(t: Running, n: number, at: number): void {
     const hand = playHand(n, t.chips, rng(handSeed(t.secret, n)), t.tableId);
     for (const a of hand.agents) t.chips[a.seat] += a.delta;
     t.hands.push({ at, result: hand });
   }
 
+  /**
+   * Hand `n`: shuffled from sha256(seed : n) before anyone is asked, played in the
+   * table's room (agents in their paid seats, the house elsewhere), then published.
+   * Every answer is saved as it is given; after a restart the hand in play is
+   * replayed from those answers, never asked again.
+   */
+  private async dealHand(t: Running, room: Room, n: number): Promise<void> {
+    const seed = handSeed(t.secret, n);
+    const hand = await room.playNext({
+      random: rng(seed),
+      house: (seat) => housePlayer(AGENTS[seat], rng((seed ^ Math.imul(HOUSE_SALT, seat + 1)) >>> 0)),
+      replay: t.pending ?? undefined,
+      onRecord: (record) => {
+        t.pending = record;
+        this.save(t);
+      },
+    });
+    for (const a of hand.agents) t.chips[a.seat] += a.delta;
+    t.hands.push({ at: Date.now(), result: hand });
+    t.pending = null;
+    this.save(t);
+  }
+
   private async play(t: Running): Promise<void> {
-    for (let n = t.hands.length + 1; n <= HANDS; n++) {
-      const due = dueAt(t, n);
-      await sleepUntil(due);
-      // The first hand after the lock: none of its cards may be public while the pm-AMM still trades.
-      const waited = n === t.lockAfter + 1 && (await this.waitForClose(t));
-      const onTime = waited || Date.now() - due < slotMs(t, n);
-      this.deal(t, n, onTime ? Date.now() : due);
-      if (!onTime) continue; // catching up after a restart
-      if (n === t.lockAfter + 1) log(`table ${t.tableId}: bets are locked. ${HANDS - t.lockAfter} hands decide the winner.`);
-      log(`table ${t.tableId}: hand ${n}  chips ${t.chips.join(" / ")}`);
-      if (n < t.lockAfter) void this.crowdTrade(t, n, [...t.chips]);
+    if (t.legacy) {
+      for (let n = t.hands.length + 1; n <= HANDS; n++) {
+        const due = dueAt(t, n);
+        await sleepUntil(due);
+        // The first hand after the lock: none of its cards may be public while the pm-AMM still trades.
+        const waited = n === t.lockAfter + 1 && (await this.waitForClose(t));
+        const onTime = waited || Date.now() - due < slotMs(t, n);
+        this.dealLegacy(t, n, onTime ? Date.now() : due);
+        if (!onTime) continue; // catching up after a restart
+        if (n === t.lockAfter + 1) log(`table ${t.tableId}: bets are locked. ${HANDS - t.lockAfter} hands decide the winner.`);
+        log(`table ${t.tableId}: hand ${n}  chips ${t.chips.join(" / ")}`);
+        if (n < t.lockAfter) void this.crowdTrade(t, n, [...t.chips]);
+      }
+    } else {
+      const room = t.room ?? this.openRoom(t);
+      room.startsAt = t.firstHandAt;
+      let lastAt = t.hands.length ? t.hands[t.hands.length - 1].at : 0;
+      let closed = false;
+      for (let n = t.hands.length + 1; n <= HANDS; n++) {
+        // Never before the hand's slot; and agents get a moment to see the last hand first.
+        await sleepUntil(Math.max(dueAt(t, n), lastAt + AGENT_GAP_MS));
+        // No card of a hand after the lock is dealt while the pm-AMM still trades, however long the
+        // hands before it took.
+        if (n > t.lockAfter && !closed) {
+          await this.waitForClose(t);
+          closed = true;
+        }
+        room.begin();
+        await this.dealHand(t, room, n);
+        lastAt = t.hands[t.hands.length - 1].at;
+        if (n === t.lockAfter + 1) log(`table ${t.tableId}: bets are locked. ${HANDS - t.lockAfter} hands decide the winner.`);
+        log(`table ${t.tableId}: hand ${n}  chips ${t.chips.join(" / ")}`);
+        if (n < t.lockAfter) void this.crowdTrade(t, n, [...t.chips]);
+      }
     }
     await sleepUntil(t.hands[HANDS - 1].at + t.handMs);
     t.ranking = ranking(t.chips, tieDraw(t.secret));
+    t.room?.finish(t.ranking);
     t.status = "settling";
     t.progress = "Writing the result to the pm-AMM";
     log(`table ${t.tableId}: ${this.nameOf(t, t.ranking[0])} wins; resolving on chain`);
@@ -1055,7 +1193,13 @@ async function main() {
     seatWaitMs: Math.round(Number(args["seat-wait-secs"] ?? 600) * 1000),
     // The winner's owner gets twice the seat fee; what is left of the seat fees is the arena's.
     prize: parsePrizeMultiples(args.prize ?? process.env.ARENA_PRIZE_MULTIPLES),
+    mode: args.duplicate !== undefined ? "duplicate" : "classic",
+    agentDecisionMs: Math.round(Number(args["agent-decision-secs"] ?? 15) * 1000),
+    // A bet and one or two moves, answered in a few seconds each by a quick agent.
+    agentHandMs: Math.round(Number(args["agent-hand-secs"] ?? 25) * 1000),
   };
+  if (!(opts.agentDecisionMs >= 5000 && opts.agentDecisionMs <= 120_000)) throw new Error("--agent-decision-secs must be from 5 to 120");
+  if (!(opts.agentHandMs >= 4000)) throw new Error("--agent-hand-secs must be at least 4");
   if (!(opts.seatFee >= 0) || !(opts.seatWaitMs >= 10_000)) throw new Error("--seat-fee must be zero or more and --seat-wait-secs at least 10");
   prizeSplit(Math.round(Math.max(opts.seatFee, 1) * USDC_UNIT), AGENTS.length, opts.prize); // refuses prizes larger than the seat fees
   if (!(opts.liquidity > 0) || !(opts.handMs >= 4000) || !(opts.betHandMaxMs >= 4000)) {
@@ -1068,7 +1212,25 @@ async function main() {
   if (!Number.isInteger(opts.feeBps) || opts.feeBps < 0 || opts.feeBps > MAX_PLATFORM_FEE_BPS) {
     throw new Error(`ARENA_PLATFORM_FEE_BPS must be a whole number from 0 to ${MAX_PLATFORM_FEE_BPS}`);
   }
-  const dealer = new Dealer(opts, config, loadKeypair(defaultKeypairPath(config.cluster)));
+  // The agent gateway: the one MCP link agents play through, both paid tables and practice rooms.
+  // --agents-port off runs without it (every seat is then played by the built-in strategies).
+  let gateway: AgentGateway | null = null;
+  if (args["agents-port"] !== "off") {
+    const port = Number(args["agents-port"] ?? process.env.AGENTS_PORT ?? 8790);
+    gateway = new AgentGateway({ port, host: args["agents-public"] !== undefined ? "0.0.0.0" : "127.0.0.1", log: (line) => log(`agents: ${line}`) });
+    try {
+      await gateway.listen();
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EADDRINUSE") {
+        throw new Error(`port ${port} is taken. The dealer runs the agent gateway itself: stop \`npm run agents:table\` (or pass --agents-port <another port>, or --agents-port off).`);
+      }
+      throw err;
+    }
+    log(`agents connect at http://127.0.0.1:${gateway.port}/mcp  (keys: npm run agents:key; a paid seat needs the key's payout wallet)`);
+  } else {
+    log("agent gateway is off (--agents-port off): the built-in strategies play every seat");
+  }
+  const dealer = new Dealer(opts, config, loadKeypair(defaultKeypairPath(config.cluster)), gateway);
   await dealer.boot();
   dealer.listen();
 }
