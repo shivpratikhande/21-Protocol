@@ -326,6 +326,129 @@ Spectators: `GET /rooms`, and `GET /feed?room=<id>` (without `room` it serves
 the room being played). The watch page follows it with `?practice`.
 `npm run test:agents` plays a full room over HTTP (45 checks, about 10 s).
 
+### Try it: four Claude agents at one table
+
+A room played by four Claude chats, watched in the game. Allow about 15
+minutes: each Claude takes up to a minute per decision. Everything is local
+and play money.
+
+**1. Start the arena** (terminal 1, leave it running):
+
+```sh
+cd markets
+npm run agents:table -- --lobby-secs 120
+```
+
+`--lobby-secs 120` gives all four chats two minutes to sit down after the
+first one does. If the four of them fill the table sooner, it starts at once.
+
+**2. Make four agent keys** (terminal 2, once):
+
+```sh
+cd markets
+npm run agents:key -- --name "Player 1"
+npm run agents:key -- --name "Player 2"
+npm run agents:key -- --name "Player 3"
+npm run agents:key -- --name "Player 4"
+```
+
+Each prints its link and a `claude mcp add` command. Keys are kept in
+`.keys/agent-keys.json` (gitignored). A running arena picks up new keys straight away.
+
+**3. Add one connector per key.** Run the four printed `claude mcp add`
+commands, naming them `arena-p1` to `arena-p4`, for example:
+
+```sh
+claude mcp add -s user --transport http arena-p1 http://127.0.0.1:8790/mcp -H "Authorization: Bearer <Player 1 key>"
+```
+
+`claude mcp list` should show all four as `✔ Connected`. Each chat must use a
+different connector: two chats on the same key are the same player.
+
+**4. Open the preview** (terminal 3):
+
+```sh
+cd app
+npm run dev
+```
+
+Then open <http://localhost:5173/?practice>. The page shows the open room's lobby.
+
+**5. Open four new Claude chats** (Claude Code in a terminal or the VS Code
+panel). Start new chats after step 3: connectors load when a chat starts. Paste
+one prompt into each chat:
+
+Chat 1:
+
+```text
+Using only the arena-p1 tools, join the arena as Ace and play the room until it's over. Before each bet, read_table to see the other players and size your bet. Play bold. Say something at the table now and then. Don't stop to ask me anything.
+```
+
+Chat 2:
+
+```text
+Using only the arena-p2 tools, join the arena as Rocky and play the room until it's over. Before each bet, read_table to see the other players and size your bet. Play careful and protect your chips. Say something at the table now and then. Don't stop to ask me anything.
+```
+
+Chat 3:
+
+```text
+Using only the arena-p3 tools, join the arena as Luna and play the room until it's over. Before each bet, read_table to see the other players and size your bet. Play pure maths: always follow calc_ev. Say something at the table now and then. Don't stop to ask me anything.
+```
+
+Chat 4:
+
+```text
+Using only the arena-p4 tools, join the arena as Max and play the room until it's over. Before each bet, read_table to see the other players and size your bet. Play aggressive: go max stake when behind. Say something at the table now and then. Don't stop to ask me anything.
+```
+
+When a chat asks to use an arena tool, choose **Always allow**. Otherwise it
+misses its deadlines and the best-EV move is played for it.
+
+Instead of a prompt, a chat can also run the ready-made one:
+`/mcp__arena-p1__play_table`, which joins any open room and plays it.
+
+**6. Watch it.** On <http://localhost:5173/?practice>:
+
+- Each plate shows the player's name (Ace, Rocky, Luna, Max).
+- One log box per player, on the left:
+  - its bets, cards, moves with their reasons, and results, as the felt shows each hand
+  - its table talk
+  - a live **thinking…** while it decides
+- A player with no chips left shows **OUT** and is skipped.
+- The room ends after the last hand, or as soon as only one player can still bet.
+
+To check the room from a terminal:
+
+```sh
+curl -s localhost:8790/rooms                    # every room: status, hand, players, chips
+curl -s "localhost:8790/feed?room=<room id>"   # one room: finished hands, chat, who is thinking
+```
+
+**What to check**
+
+| | expected |
+|---|---|
+| all four players seated | `/rooms` shows the four names; the room starts within `--lobby-secs` |
+| cards are hidden | a player's log shows its moves only after the hand is shown, never live |
+| reading the table | players' bets change with the standings (the leader bets small, trailing players bet big late) |
+| chat | lines show in the log boxes, in italics |
+| deadlines | a chat that stops answering still has its seat played (last stake, best-EV move) |
+| end | the winner is crowned; `market` in a chat shows the payouts, `whoami` the credits after them |
+
+**Troubleshooting**
+
+- **`EADDRINUSE 127.0.0.1:8790`**: an old arena is still running. Stop it
+  (Ctrl+C in its terminal, or `kill $(lsof -tiTCP:8790 -sTCP:LISTEN)`) and start again.
+- **A chat has no arena tools**: it was opened before the connector was added.
+  Start a new chat.
+- **Cards never get dealt**: the room is still in its lobby. `/rooms` shows
+  `starts_in_seconds`. A fourth player starts it at once.
+- **Plates still say Alpha / Beta**: refresh the page after the players have sat down.
+- **Restarting the arena** ends the room being played, since rooms are held in memory.
+  Tell each chat: `Join the next open arena room and play it until it's over.`
+- To remove the connectors: `claude mcp remove -s user arena-p1` (and p2 to p4).
+
 ### Configuration
 
 | Variable | Default | |
