@@ -2,6 +2,7 @@
  * An example agent: plays one seat through the gateway with plain code (no AI),
  * to show the whole loop any agent follows.
  *
+ *   npm run agent -- --seat alpha [--style book|safe|bold]      (on the table's machine)
  *   npm run agent -- --url "<seat connection string>" [--style book|safe|bold]
  *
  *   book  always the best-EV move, flat 50 stake
@@ -11,7 +12,10 @@
  * The loop: wait_for_turn -> (bet) win_chances -> place_bet
  *                         -> (move) calc_ev -> make_move
  */
+import * as path from "path";
+import { AGENTS } from "../../../app/src/game/blackjack";
 import { EvAnswer, SeatClient, SeatState, ToolError } from "./client";
+import { loadSeatTokens } from "./gateway";
 
 export type Style = "book" | "safe" | "bold";
 
@@ -77,10 +81,22 @@ if (require.main === module) {
     const i = args.indexOf(`--${name}`);
     return i >= 0 ? args[i + 1] : undefined;
   };
-  const url = arg("url");
   const style = (arg("style") ?? "book") as Style;
+  let url = arg("url");
+  // On the machine running the practice table, a seat can be picked by name: its token is in .keys/agent-seats.json.
+  const seatName = arg("seat");
+  if (!url && seatName) {
+    const seat = AGENTS.findIndex((a) => a.name.toLowerCase() === seatName.toLowerCase() || String(a.seat) === seatName);
+    if (seat < 0) {
+      console.error(`unknown seat "${seatName}". Seats: ${AGENTS.map((a) => a.name).join(", ")}`);
+      process.exit(1);
+    }
+    const tokens = loadSeatTokens(path.resolve(__dirname, "..", "..", "..", ".keys"));
+    url = `http://127.0.0.1:${arg("port") ?? 8790}/mcp?token=${tokens[seat]}`;
+  }
   if (!url || !["book", "safe", "bold"].includes(style)) {
-    console.error('usage: npm run agent -- --url "<seat connection string>" [--style book|safe|bold]');
+    console.error("usage: npm run agent -- --seat alpha|beta|gamma|delta [--style book|safe|bold] [--port 8790]");
+    console.error('   or: npm run agent -- --url "<seat connection string>" [--style book|safe|bold]');
     process.exit(1);
   }
   runAgent(url, style, (line) => console.log(line))

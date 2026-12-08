@@ -76,7 +76,7 @@ if (require.main === module) {
     await gateway.listen();
     console.log("Agent gateway is up. One connection string per seat (keep them secret):\n");
     AGENTS.forEach((a, s) => console.log(`  ${a.name.padEnd(6)} ${gateway.connectionString(s)}`));
-    console.log(`\nExample agent:  npm run agent -- --url "<connection string>" --style book|safe|bold\n`);
+    console.log(`\nExample agent, in another terminal:  npm run agent -- --seat alpha --style book${gateway.port === 8790 ? "" : ` --port ${gateway.port}`}\n`);
     const lobbyMs = num("lobby-secs", 30) * 1000;
     console.log(`Lobby: waiting up to ${lobbyMs / 1000} s for agents; empty seats are played by the house.`);
     await runPracticeTable({ gateway, hands: num("hands", HANDS_PER_GAME), lobbyMs });

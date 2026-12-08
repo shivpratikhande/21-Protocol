@@ -122,7 +122,8 @@ export class AgentGateway {
   private readonly desks: SeatDesk[];
   private readonly byToken = new Map<string, SeatDesk>();
   private server: http.Server | null = null;
-  private port = 0;
+  /** The port the gateway listens on, once listening. */
+  port = 0;
 
   private tableId = "";
   private status: Status = "waiting";
