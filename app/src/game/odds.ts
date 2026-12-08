@@ -17,7 +17,6 @@
  * Pure: no timing, no browser or Node APIs. Used by the dealer's agent tools.
  */
 import type { Card, Move } from "./blackjack";
-import { winChances } from "./pools";
 
 /** Card counts by value: index 1 = ace, 2..9, 10 = ten, jack, queen and king. Index 0 unused. */
 type Shoe = number[];
@@ -214,4 +213,41 @@ export function tableChances(chips: number[], handsLeft: number, history: number
   });
   const seed = chips.reduce((acc, c, i) => acc * 31 + c * (i + 7) + handsLeft, 17);
   return winChances(chips, handsLeft, swing, seeded(seed));
+}
+
+/**
+ * What a sharp crowd would believe: each agent's chance of finishing first,
+ * estimated by simulating the hands that are left. Agents see the same cards, so
+ * their results are strongly correlated; what differs is how much they stake.
+ */
+export function winChances(chips: number[], handsLeft: number, swing: number[], random: () => number): number[] {
+  const n = chips.length;
+  if (handsLeft <= 0) {
+    const best = Math.max(...chips);
+    const first = chips.indexOf(best);
+    return chips.map((_, i) => (i === first ? 1 : 0));
+  }
+  const gauss = () => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
+  const wins = new Array<number>(n).fill(0);
+  const samples = 500;
+  const root = Math.sqrt(handsLeft);
+  const shared = Math.sqrt(0.55);
+  const own = Math.sqrt(0.45);
+  for (let s = 0; s < samples; s++) {
+    const common = gauss();
+    let best = -Infinity;
+    let who = 0;
+    for (let i = 0; i < n; i++) {
+      const final = chips[i] + swing[i] * root * (shared * common + own * gauss());
+      if (final > best) {
+        best = final;
+        who = i;
+      }
+    }
+    wins[who]++;
+  }
+  const floor = 0.015;
+  const raw = wins.map((w) => Math.max(w / samples, floor));
+  const sum = raw.reduce((a, b) => a + b, 0);
+  return raw.map((r) => r / sum);
 }

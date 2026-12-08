@@ -162,14 +162,36 @@ export interface HandResult {
   agents: AgentHand[];
 }
 
+/** Table limits on one hand's stake. Stakes are whole tens. */
+export const MIN_BET = 10;
+export const MAX_BET = 200;
+
+/** The stake a seat actually plays: whole tens, within the table limits and its chips. 0 = sits out (only when broke). */
+export function legalStake(asked: number, chips: number): number {
+  const cap = Math.min(MAX_BET, Math.floor(chips / 10) * 10);
+  if (cap < MIN_BET) return 0;
+  if (!Number.isFinite(asked)) return Math.min(50, cap);
+  return Math.max(MIN_BET, Math.min(cap, Math.round(asked / 10) * 10));
+}
+
+/** The cards of one hand, fixed before anyone acts: the agents' shared deck and the dealer's hand. */
+interface Deal {
+  deck: Card[];
+  dealt: [Card, Card];
+  dealerUp: Card;
+  dealerHole: Card;
+  dealerDraws: Card[];
+  dealerTotal: number;
+  dealerBlackjack: boolean;
+}
+
 /**
- * Play one hand for all agents. Players draw from the front of the deck (each
- * from its own identical copy); the dealer draws from the back, so the dealer's
- * hand is the same for everybody.
+ * Shuffle and deal. Players draw from the front of the deck (each from its own
+ * identical copy); the dealer draws from the back, so the dealer's hand is the
+ * same for everybody.
  */
-export function playHand(handNo: number, chips: number[], random: () => number, tableTag: string): HandResult {
+function dealHand(handNo: number, random: () => number, tableTag: string): Deal {
   const deck = shuffledDeck(random, `${tableTag}-h${handNo}`);
-  const dealt: [Card, Card] = [deck[0], deck[2]];
   const dealerUp = deck[1];
   const dealerHole = deck[51];
   const dealerCards = [dealerUp, dealerHole];
@@ -181,54 +203,141 @@ export function playHand(handNo: number, chips: number[], random: () => number, 
     dealerDraws.push(c);
   }
   const dealerTotal = handTotal(dealerCards).total;
-  const dealerBlackjack = dealerTotal === 21 && dealerCards.length === 2;
-  const top = Math.max(...chips);
+  return {
+    deck, dealt: [deck[0], deck[2]], dealerUp, dealerHole, dealerDraws, dealerTotal,
+    dealerBlackjack: dealerTotal === 21 && dealerCards.length === 2,
+  };
+}
 
-  const agents = AGENTS.map((profile): AgentHand => {
-    const stake = wager(profile, chips[profile.seat], chips[profile.seat] === top, random);
-    const cards = [...dealt];
-    const steps: PlayStep[] = [];
-    let bet = stake;
-    let ptr = 3;
-    let surrendered = false;
-    const natural = handTotal(cards).total === 21;
-    while (!natural && stake > 0) {
-      const { move, why } = decide(profile, cards, dealerUp, random);
-      const canDouble = move === "double" && chips[profile.seat] >= stake * 2;
-      const actual: Move = move === "double" && !canDouble ? "hit" : move;
-      if (actual === "stand") {
-        steps.push({ move: actual, why, totalAfter: handTotal(cards).total });
-        break;
-      }
-      if (actual === "surrender") {
-        surrendered = true;
-        steps.push({ move: actual, why, totalAfter: handTotal(cards).total });
-        break;
-      }
-      const card = deck[ptr++];
-      cards.push(card);
-      const totalAfter = handTotal(cards).total;
-      steps.push({ move: actual, why, card, totalAfter });
-      if (actual === "double") {
-        bet = stake * 2;
-        break;
-      }
-      if (totalAfter >= 21) break;
+/** What a seat is shown when it must act on its hand. */
+export interface MoveView {
+  handNo: number;
+  seat: number;
+  /** This seat's cards so far, the two dealt first. */
+  cards: Card[];
+  dealerUp: Card;
+  stake: number;
+  /** First decision of the hand: the only time double and surrender are allowed. */
+  first: boolean;
+  /** Double is allowed now (first decision, and chips for twice the stake). */
+  canDouble: boolean;
+}
+
+export interface Decision {
+  move: Move;
+  why: string;
+}
+
+/**
+ * One seat playing its copy of the deck: yields each decision it needs and
+ * returns the settled hand. A move that is not allowed is played as the
+ * nearest one that is: a late double as a hit, a late surrender as a stand.
+ */
+function* playSeat(seat: number, deal: Deal, handNo: number, stake: number, chips: number): Generator<MoveView, AgentHand, Decision> {
+  const cards = [...deal.dealt];
+  const steps: PlayStep[] = [];
+  let bet = stake;
+  let ptr = 3;
+  let surrendered = false;
+  const natural = handTotal(cards).total === 21;
+  while (!natural && stake > 0) {
+    const first = steps.length === 0;
+    const canDouble = first && chips >= stake * 2;
+    const { move, why } = yield { handNo, seat, cards: [...cards], dealerUp: deal.dealerUp, stake, first, canDouble };
+    const actual: Move = move === "double" && !canDouble ? "hit" : move === "surrender" && !first ? "stand" : move;
+    if (actual === "stand") {
+      steps.push({ move: actual, why, totalAfter: handTotal(cards).total });
+      break;
     }
-    const total = handTotal(cards).total;
-    let outcome: Outcome;
-    let delta: number;
-    if (stake === 0) [outcome, delta] = ["push", 0];
-    else if (surrendered) [outcome, delta] = ["surrender", -stake / 2];
-    else if (total > 21) [outcome, delta] = ["bust", -bet];
-    else if (natural && !dealerBlackjack) [outcome, delta] = ["blackjack", stake * 1.5];
-    else if (dealerTotal > 21 || total > dealerTotal) [outcome, delta] = ["win", bet];
-    else if (total === dealerTotal) [outcome, delta] = ["push", 0];
-    else [outcome, delta] = ["lose", -bet];
-    return { seat: profile.seat, bet, steps, cards, total, outcome, delta };
-  });
+    if (actual === "surrender") {
+      surrendered = true;
+      steps.push({ move: actual, why, totalAfter: handTotal(cards).total });
+      break;
+    }
+    const card = deal.deck[ptr++];
+    cards.push(card);
+    const totalAfter = handTotal(cards).total;
+    steps.push({ move: actual, why, card, totalAfter });
+    if (actual === "double") {
+      bet = stake * 2;
+      break;
+    }
+    if (totalAfter >= 21) break;
+  }
+  const total = handTotal(cards).total;
+  let outcome: Outcome;
+  let delta: number;
+  if (stake === 0) [outcome, delta] = ["push", 0];
+  else if (surrendered) [outcome, delta] = ["surrender", -stake / 2];
+  else if (total > 21) [outcome, delta] = ["bust", -bet];
+  else if (natural && !deal.dealerBlackjack) [outcome, delta] = ["blackjack", stake * 1.5];
+  else if (deal.dealerTotal > 21 || total > deal.dealerTotal) [outcome, delta] = ["win", bet];
+  else if (total === deal.dealerTotal) [outcome, delta] = ["push", 0];
+  else [outcome, delta] = ["lose", -bet];
+  return { seat, bet, steps, cards, total, outcome, delta };
+}
 
+function handResult(handNo: number, deal: Deal, agents: AgentHand[]): HandResult {
+  const { dealt, dealerUp, dealerHole, dealerDraws, dealerTotal } = deal;
   return { handNo, dealt, dealerUp, dealerHole, dealerDraws, dealerTotal, agents };
+}
+
+/** Play one hand with the built-in strategies, all at once. */
+export function playHand(handNo: number, chips: number[], random: () => number, tableTag: string): HandResult {
+  const deal = dealHand(handNo, random, tableTag);
+  const top = Math.max(...chips);
+  const agents = AGENTS.map((profile) => {
+    const stake = wager(profile, chips[profile.seat], chips[profile.seat] === top, random);
+    const play = playSeat(profile.seat, deal, handNo, stake, chips[profile.seat]);
+    let step = play.next();
+    while (!step.done) step = play.next(decide(profile, step.value.cards, deal.dealerUp, random));
+    return step.value;
+  });
+  return handResult(handNo, deal, agents);
+}
+
+/** What a seat is shown when it must bet: before any card of the hand is dealt. */
+export interface BetView {
+  handNo: number;
+  seat: number;
+  /** Every seat's chips, by seat. */
+  chips: number[];
+}
+
+/** Whoever plays a seat: a connected agent or a built-in strategy. Answers may take time. */
+export interface Player {
+  bet(view: BetView): number | Promise<number>;
+  move(view: MoveView): Decision | Promise<Decision>;
+}
+
+/** A built-in strategy as a Player. Give it its own random stream, so other seats' timing cannot change its play. */
+export function housePlayer(profile: AgentProfile, random: () => number): Player {
+  return {
+    bet: (v) => wager(profile, v.chips[profile.seat], v.chips[profile.seat] === Math.max(...v.chips), random),
+    move: (v) => decide(profile, v.cards, v.dealerUp, random),
+  };
+}
+
+/**
+ * Play one hand with `players`, one per seat. The deck is shuffled before
+ * anyone is asked, so nothing a player does can change the cards. Every seat
+ * bets first, then all seats play their own copies of the deck at the same time.
+ */
+export async function playHandWith(handNo: number, chips: number[], random: () => number, tableTag: string, players: Player[]): Promise<HandResult> {
+  if (players.length !== AGENTS.length) throw new Error(`a table needs ${AGENTS.length} players`);
+  const deal = dealHand(handNo, random, tableTag);
+  const stakes = await Promise.all(
+    players.map(async (p, seat) => legalStake(Number(await p.bet({ handNo, seat, chips: [...chips] })), chips[seat])),
+  );
+  const agents = await Promise.all(
+    players.map(async (p, seat) => {
+      const play = playSeat(seat, deal, handNo, stakes[seat], chips[seat]);
+      let step = play.next();
+      while (!step.done) step = play.next(await p.move(step.value));
+      return step.value;
+    }),
+  );
+  return handResult(handNo, deal, agents);
 }
 
 /** Seats ordered best to worst. Ties go to the lower seat. */

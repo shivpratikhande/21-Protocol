@@ -43,15 +43,20 @@
     "test": "tsx scripts/selftest.ts",
     "arena": "tsx scripts/arena.ts",
     "e2e": "tsx scripts/e2e-devnet.ts",
-    "dealer": "tsx scripts/dealer.ts"
+    "dealer": "tsx scripts/dealer.ts",
+    "agents:table": "tsx scripts/agents/table.ts",
+    "agent": "tsx scripts/agents/example-agent.ts",
+    "test:agents": "tsx scripts/agents/gateway.test.ts"
   },
   "dependencies": {
     "@anchor-lang/core": "^1.2.2",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@noble/hashes": "^1.8.2",
     "@pm-amm/sdk": "^0.2.0",
     "@solana/spl-token": "^0.4.15",
     "@solana/web3.js": "^1.99.0",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
