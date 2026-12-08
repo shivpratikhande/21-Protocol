@@ -1,0 +1,8 @@
+**/node_modules
+**/dist
+.keys
+.env
+.env.*
+.git
+app/public
+markets/runs

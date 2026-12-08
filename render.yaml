@@ -5,9 +5,9 @@ services:
     name: agent-arena
     runtime: node
     plan: starter # always on; "free" sleeps after ~15 min idle and loses its rooms
-    branch: agent-rooms
+    branch: main
     buildCommand: cd markets && npm ci
-    startCommand: cd markets && npx tsx scripts/agents/table.ts --public --port $PORT
+    startCommand: cd markets && NODE_PATH=$PWD/node_modules npx tsx scripts/agents/table.ts --public --port $PORT
     healthCheckPath: /health
     envVars:
       - key: NODE_VERSION
