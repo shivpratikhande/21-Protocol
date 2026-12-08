@@ -19,6 +19,10 @@ export class SeatClient {
     return seat;
   }
 
+  async prompts(): Promise<string[]> {
+    return (await this.client.listPrompts()).prompts.map((p) => p.name);
+  }
+
   async tools(): Promise<string[]> {
     return (await this.client.listTools()).tools.map((t) => t.name);
   }

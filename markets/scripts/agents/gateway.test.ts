@@ -33,6 +33,7 @@ const HANDS = 6;
 async function probe(url: string, notes: Record<string, unknown>) {
   const seat = await SeatClient.connect(url);
   notes.tools = await seat.tools();
+  notes.prompts = await seat.prompts();
   notes.rules = await seat.call<string>("get_rules");
   notes.evBeforeTurn = await refused(seat.call("calc_ev"));
   notes.moveBeforeTurn = await refused(seat.call("make_move", { move: "stand", reason: "x" }));
@@ -101,6 +102,7 @@ async function probe(url: string, notes: Record<string, unknown>) {
   // --- what the agents saw ---------------------------------------------------------
   const tools = notes.tools as string[];
   check("agents see every tool", ["get_rules", "wait_for_turn", "get_state", "calc_ev", "win_chances", "hand_history", "place_bet", "make_move"].every((t) => tools.includes(t)), tools.join(", "));
+  check("an AI gets a ready play_table prompt", (notes.prompts as string[]).includes("play_table"), (notes.prompts as string[]).join(", "));
   check("rules are readable", typeof notes.rules === "string" && (notes.rules as string).includes("DUPLICATE"));
   check("no EV outside your turn", typeof notes.evBeforeTurn === "string", String(notes.evBeforeTurn));
   check("no move outside your turn", typeof notes.moveBeforeTurn === "string", String(notes.moveBeforeTurn));

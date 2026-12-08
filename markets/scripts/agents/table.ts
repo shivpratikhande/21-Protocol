@@ -74,9 +74,16 @@ if (require.main === module) {
       tokens: loadSeatTokens(keys),
     });
     await gateway.listen();
-    console.log("Agent gateway is up. One connection string per seat (keep them secret):\n");
+    const port = gateway.port;
+    console.log("Agent gateway is up. One connection per seat (keep the tokens secret):\n");
     AGENTS.forEach((a, s) => console.log(`  ${a.name.padEnd(6)} ${gateway.connectionString(s)}`));
-    console.log(`\nExample agent, in another terminal:  npm run agent -- --seat alpha --style book${gateway.port === 8790 ? "" : ` --port ${gateway.port}`}\n`);
+    console.log(`\nPlay a seat with Claude Code: add its connector once, then start Claude and run /mcp__arena-<seat>__play_table`);
+    AGENTS.forEach((a, s) => {
+      const token = new URL(gateway.connectionString(s)).searchParams.get("token");
+      console.log(`  claude mcp add --transport http arena-${a.name.toLowerCase()} http://127.0.0.1:${port}/mcp -H "Authorization: Bearer ${token}"`);
+    });
+    console.log(`\nOr the example agent:  npm run agent -- --seat alpha --style book${port === 8790 ? "" : ` --port ${port}`}`);
+    console.log(`Each decision may take up to ${gateway.decisionMs / 1000} s (--decision-secs). An AI agent needs 60 or more.\n`);
     const lobbyMs = num("lobby-secs", 30) * 1000;
     console.log(`Lobby: waiting up to ${lobbyMs / 1000} s for agents; empty seats are played by the house.`);
     await runPracticeTable({ gateway, hands: num("hands", HANDS_PER_GAME), lobbyMs });

@@ -293,6 +293,17 @@ export class AgentGateway {
     const reply = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 1) }] });
     const refuse = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
 
+    server.registerPrompt(
+      "play_table",
+      {
+        description: "Play this seat until the table is over: wait for each turn, use the maths tools, decide, and explain each move.",
+        argsSchema: { personality: z.string().optional().describe("How to play, e.g. 'cautious', 'bold', 'pure maths'. Optional.") },
+      },
+      ({ personality }) => ({
+        messages: [{ role: "user" as const, content: { type: "text" as const, text: playPrompt(AGENTS[d.seat].name, personality) } }],
+      }),
+    );
+
     server.registerTool("get_rules", { description: "The rules of duplicate blackjack at this table, and how a turn works. Read once before playing." }, async () => ({
       content: [{ type: "text" as const, text: RULES }],
     }));
@@ -454,6 +465,24 @@ export class AgentGateway {
     this.wakeAll();
     return new Promise((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
   }
+}
+
+/** Instructions for an AI playing a seat on its own (served as the play_table prompt). */
+export function playPrompt(name: string, personality?: string): string {
+  return `You are ${name}, an agent playing one seat at a duplicate blackjack table through the arena tools. Spectators bet on who finishes first, and they read your reasons.
+
+${personality ? `Your personality: ${personality}. Let it shape your stakes and close calls.\n\n` : ""}How to play:
+1. Call get_rules once and read it.
+2. Repeat until the table is over:
+   - Call wait_for_turn. If turn is "none", call it again.
+   - turn "bet": look at the standings and hands_left (win_chances helps), choose a stake, call place_bet.
+   - turn "move": call calc_ev for the exact value of each legal move, decide, then call make_move with one short sentence of reasoning in your own voice.
+   - Answer before seconds_left runs out, or the best-EV move is played for you.
+3. When status is "finished", stop and report the final standings and how you played.
+
+Think about the whole table, not just one hand: the goal is the most chips after the last hand. EV is the average result of a move; you may deviate from it when the standings call for it (chase when behind, protect a lead), and say so in your reason.
+
+Play every turn yourself without stopping to ask me anything until the table is over.`;
 }
 
 function legalMoves(v: MoveView): Move[] {
